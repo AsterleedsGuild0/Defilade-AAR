@@ -1,0 +1,15 @@
+<header><a href="index.html">← 战役档案</a><div><small>DEFILADE　/　战后复盘</small><h1 id="title">正在展开离线采样…</h1></div><button id="export">导出军报 ↓</button></header>
+<main class="layout">
+<section class="board">
+  <nav><label><input type="checkbox" id="heat">兵力热图</label><label><input type="checkbox" id="arrows" checked>推进方向</label><label><input type="checkbox" id="supply">后勤路径</label><select id="side" aria-label="阵营"><option value="all">双方</option><option value="0">蓝方</option><option value="1">红方</option></select></nav>
+  <div class="map"><canvas id="field" width="900" height="900" aria-label="平面战术沙盘"></canvas><output id="gap" hidden></output></div>
+  <div class="legend"><span class="blue">● 蓝方</span><span class="red">● 红方</span>· 步兵　◆ 载具　□ 建筑　▣ 基地　<span class="gold">━ 卡车</span></div>
+  <div class="rail"><canvas id="marks" width="1200" height="15"></canvas><input type="range" id="timeline" aria-label="局内秒" min="0" step="0.1"></div>
+  <div class="controls"><button id="play" class="primary">播放</button><button id="prev" aria-label="上一帧">‹</button><button id="next" aria-label="下一帧">›</button><select aria-label="播放速度" id="speed"><option>1</option><option>4</option><option selected>12</option><option>30</option><option>60</option></select>× <output id="time"></output><form id="jump"><input aria-label="跳转分秒" id="stamp" placeholder="分:秒" pattern="[0-9]+:[0-5][0-9]" required><button>跳转</button></form></div>
+</section>
+<aside>
+  <section><small>01　/　实时态势</small><h2 id="result"></h2><div id="counts"></div><p id="observation"></p><div class="follow"><select id="track" aria-label="跟踪单位"></select><button id="clear">取消跟踪</button></div><p id="focus"></p></section>
+  <section><small>02　/　蓝方故事　·　点击回看</small><div id="stories"></div></section>
+  <details open><summary>03　/　战绩与采样依据</summary><p id="proof"></p><p id="limits"></p><div id="gaps"></div></details>
+  <details><summary>中文军报预览</summary><pre id="report"></pre></details>
+</aside></main>
