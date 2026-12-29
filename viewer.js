@@ -7,10 +7,16 @@ async function openReplay() {
   $('data').remove()
   const json=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
   const game=await new Response(json).json()
-  const {frames,labels,summary,gaps}=game, tail=frames.at(-1).m
+  const {frames,labels,summary,gaps,diary=[],points=[]}=game, lastSample=frames.at(-1).m
+  const tail=Math.max(lastSample,diary.at(-1)?.m??0)
+  $('archive').hidden=!!game.embedded
   const ctx=$('field').getContext('2d'), ruler=$('marks').getContext('2d')
   const scale=415/game.half, pos=x=>450+x*scale
-  const tracks=new Map(), firstSeen=new Map()
+  const tracks=new Map(), firstSeen=new Map(), links=new Map()
+  for (const link of game.links??[]) {
+    if (!links.has(link.key)) links.set(link.key,[])
+    links.get(link.key).push(link)
+  }
   for (const [i,f] of frames.entries()) {
     for (const [key,x,y] of f.units) {
       if (!labels[key][3]) continue
@@ -23,6 +29,7 @@ async function openReplay() {
   const truck=k=>/^(AMMO )?TRUCK$/.test(labels[k][2])
   const visible=k=>$('side').value==='all'||Number($('side').value)===labels[k][1]
   let current=-1, time=0, playing=false, selected=null, pair=null, lastTick, animation
+  let active=-1, overlay=false, gap=false
   const result=game.result+(game.duration==null?' · 时长未知':' · '+clock(game.duration))
   $('title').textContent=game.started+'　'+game.mode
   $('result').textContent=result
@@ -31,18 +38,49 @@ async function openReplay() {
   $('timeline').max=tail
   const peak=summary.peak
   $('proof').textContent=(game.start==null?'未匹配到唯一开局':`同启动 MATCH · t=${game.start}s 开局`+(game.end==null?'，未见胜负':` → ${game.end}s 结算`))+
-    `。末帧 ${clock(tail)} 蓝方基地 ${summary.bases??'未知'}。`+(peak?`蓝方载具同帧峰值 ${peak.n}（${clock(peak.m)}）。`:'')+
-    `\n${frames.length} 个采样时刻；同秒保留最新 t，合并 ${game.repeats} 帧。缺字段 ${game.partial} 帧，跳过 ${game.skipped} 条。黄条为超过 2 秒的间隔（${gaps.length} 处）。`
+    `。末帧 ${clock(lastSample)} 蓝方基地 ${summary.bases??'未知'}。`+(peak?`蓝方载具同帧峰值 ${peak.n}（${clock(peak.m)}）。`:'')+
+    `\n${frames.length} 个采样时刻；局内时间相同保留最新 t，合并 ${game.repeats} 帧。缺字段 ${game.partial} 帧，跳过 ${game.skipped} 条。黄条为超过 2 秒的间隔（${gaps.length} 处）。`
   $('limits').textContent='平面坐标，纵轴向下，无地形。点击符号跟踪，白线为最近 90 秒。箭头为载具近 20 秒净位移；黄线为卡车近 90 秒路径；热图为近 60 秒步兵与载具分格停留量（按采样间隔加权）。均不跨断档。基地按建筑类型 −1 统计。消失不等于击毁，位置不证明交战、运输成果或玩家贡献。'
   for (const [a,b] of gaps) {
     ruler.fillStyle='#f1c375'; ruler.fillRect(1200*a/tail,0,Math.max(2,1200*(b-a)/tail),15)
     const btn=document.createElement('button'); btn.textContent=clock(a)+'–'+clock(b)
     btn.onclick=()=>go((a+b)/2); $('gaps').append(btn)
   }
+  const methods={id:'编号核对',anchors:'位置核对',wreck:'战损位置核对'}
   function choose(key,other=null) {
     selected=key; pair=other
     if (key!=null && !visible(key)) $('side').value='all'
+    const related=links.get(key)
+    $('links').hidden=!related
+    $('links').textContent=related?related.map(l=>`${clock(l.m)}　采集器：${l.owner} · #${l.unit}（${methods[l.method]??'位置核对'}）`).join('\n')+
+      '\n仅用于核对轨迹与采集器归属，不判定战果。':''
     render()
+  }
+  const heading=d=>`${clock(d.m)}　${teams[d.team]??'阵营未知'} AI · ${d.text}`+(d.target?` (${d.target.join(', ')})`:'')
+  $('mindStatus').textContent=!game.mindFrames?'未记录有效的 AI 快照（M），无法还原将领意图或认知。':
+    diary.length?`${game.mindFrames} 帧 AI 快照（M） · ${diary.length} 条意图变化。以下是 AI 的判断，并非战况通报。`:'有 AI 快照（M），但没有可用的行动记录。'
+  $('decisions').hidden=!diary.length
+  for (const [index,d] of diary.entries()) {
+    const btn=document.createElement('button')
+    btn.textContent=heading(d);btn.dataset.m=d.m
+    btn.onclick=()=>{
+      go(d.m,index)
+      if (matchMedia('(max-width:950px)').matches) $('field').scrollIntoView({block:'center'})
+    }
+    $('entries').append(btn)
+    ruler.fillStyle='#d3a2ff';ruler.fillRect(1197*d.m/(tail||1),0,3,15)
+  }
+  function compare(index) {
+    const rows=$('entries').children
+    rows[active]?.removeAttribute('aria-current')
+    rows[index]?.setAttribute('aria-current','time')
+    const d=diary[index]
+    if (!d) { $('comparison').textContent='尚未出现意图变化。';return }
+    const totals=values=>['步兵','载具','基地'].map((s,i)=>`${s} ${values[i]??'—'}`).join('　')
+    const enemy=d.team==null?'阵营未知':teams[1-d.team]
+    const actual=d.actual?`日记同帧实况（${enemy}）　${totals(d.actual)}`:
+      d.team==null?'未确认 AI 阵营，不对照实况。':'没有同时刻、同采集帧的实况，不作对照。'
+    $('comparison').textContent=`最近一条 · ${heading(d)}\n${actual}\nAI 认知（${enemy}）　${totals(d.believes.map(v=>v?.length))}`
   }
   for (const s of summary.stories) {
     const btn=document.createElement('button')
@@ -116,14 +154,43 @@ async function openReplay() {
       if (name==='基地') ctx.fillRect(a-4,b-4,8,8)
     }
   }
+  function annotations() {
+    ctx.save()
+    ctx.font='bold 20px Consolas';ctx.lineWidth=4;ctx.strokeStyle='#09151d';ctx.fillStyle='#f1c375'
+    for (const [name,x,z] of points) {
+      const a=pos(x), b=pos(z)
+      ctx.strokeRect(a-3,b-3,6,6);ctx.fillRect(a-3,b-3,6,6)
+      ctx.strokeText(name,a+10,b-10);ctx.fillText(name,a+10,b-10)
+    }
+    const d=overlay?diary[active]:null
+    const showBeliefs=d?.actual && $('beliefs').checked && d.believes.some(v=>v?.length)
+    $('intention').hidden=!d?.target && !showBeliefs
+    if (!$('intention').hidden) $('intention').textContent=`${clock(d.m)} · ${teams[d.team]??'阵营未知'} AI`+
+      (d.target?' · 金色准星为意图目标':'')+(!d.actual?' · 无同帧对照':'')+(showBeliefs?' · 紫圈为认知，并非实况':'')
+    if (showBeliefs) {
+      ctx.strokeStyle='#d3a2ff';ctx.lineWidth=2.5;ctx.setLineDash([5,3])
+      for (const [kind,contacts] of d.believes.entries()) if (contacts) for (const [x,z] of contacts) {
+        ctx.beginPath();ctx.arc(pos(x),pos(z),8+kind*3,0,2*Math.PI);ctx.stroke()
+      }
+      ctx.setLineDash([])
+    }
+    if (d?.target) {
+      ctx.translate(pos(d.target[0]),pos(d.target[1]))
+      ctx.beginPath();ctx.arc(0,0,22,0,2*Math.PI)
+      for (let i=0;i<4;i++) { ctx.moveTo(12,0);ctx.lineTo(32,0);ctx.rotate(Math.PI/2) }
+      ctx.lineWidth=6;ctx.strokeStyle='#09151d';ctx.stroke()
+      ctx.lineWidth=3;ctx.strokeStyle='#f1c375';ctx.stroke()
+    }
+    ctx.restore()
+  }
   function render() {
     grid()
     const f=frames[current], next=frames[current+1]
-    const gap=!f || (next && next.m-f.m>2 && time>f.m)
     $('gap').hidden=!gap
-    $('track').replaceChildren(new Option('选择在场载具 · 也可点图',''))
+    $('track').replaceChildren(new Option('选择载具或关联步兵 · 也可点图',''))
     if (gap) {
-      $('gap').textContent='无采样 · 下一帧 '+clock(next.m)
+      annotations()
+      $('gap').textContent=next?'无实况采样 · 下一帧 '+clock(next.m):'已超出实况采样范围'
       $('counts').textContent='此时兵力未知';$('observation').textContent='采样空档，不插值';$('focus').textContent='';return
     }
     const counts=[[0,0,0,0],[0,0,0,0]]
@@ -133,8 +200,8 @@ async function openReplay() {
       const [kind,side,name,stable]=labels[k]
       counts[side][kind]++; if(name==='基地') counts[side][3]++
       if (!visible(k)) continue
-      if (stable && (kind===1 || k===selected)) {
-        const text=`${model(k)} · ${Math.round(x)}, ${Math.round(y)}`
+      if (stable && (kind===1 || k===selected || links.has(k))) {
+        const text=`${model(k)} · ${Math.round(x)}, ${Math.round(y)}`+(links.has(k)?' · 已关联':'')
         options.set(k,new Option(text,k))
       }
       if (kind===1 || k===selected) path(k,current)
@@ -143,6 +210,7 @@ async function openReplay() {
     for (const u of f.units) if ((u[0]===selected||u[0]===pair)&&visible(u[0])) {
       ctx.strokeStyle='white';ctx.lineWidth=3;ctx.beginPath();ctx.arc(pos(u[1]),pos(u[2]),16,0,2*Math.PI);ctx.stroke()
     }
+    annotations()
     $('track').append(...options.values())
     if (selected!=null) {
       if (!options.has(selected)) $('track').add(new Option(model(selected)+' · 未观测',selected))
@@ -152,16 +220,24 @@ async function openReplay() {
     $('counts').innerHTML=counts.map((c,s)=>`<div class="${s?'red':'blue'}">${teams[s]}　`+['步兵','载具','建筑','其中基地'].map((label,i)=>label+' '+(f.missing&(1<<Math.min(i,2))?'—':c[i])).join('　')+'</div>').join('')
     $('observation').textContent=`采样 ${clock(f.m)} · 格宽约 ${Math.round(game.half/4)} 米`+(f.missing?' · 部分字段缺失':'')
   }
-  function seek(value) {
+  function indexAt(rows) {
+    let lo=0,hi=rows.length
+    while (lo<hi) {const mid=(lo+hi)>>1;if(rows[mid].m<=time)lo=mid+1;else hi=mid}
+    return lo-1
+  }
+  function seek(value,entry) {
     time=Math.max(0,Math.min(tail,value));$('timeline').value=time
     $('time').textContent=clock(time)+' / '+clock(tail)
-    let lo=0,hi=frames.length
-    while (lo<hi) {const mid=(lo+hi)>>1;if(frames[mid].m<=time)lo=mid+1;else hi=mid}
-    const changed=current!==lo-1; current=lo-1
-    if (changed || current<0 || (frames[current+1]?.m-frames[current].m>2)) render()
+    const i=indexAt(frames), j=entry??indexAt(diary), f=frames[i], d=diary[j]
+    const missing=!f || time>lastSample || (time>f.m && frames[i+1]?.m-f.m>2)
+    const show=!!d && (d.m===time || (!missing && d.m===f.m && !!d.actual))
+    if (j!==active) compare(j)
+    if (current===i && active===j && gap===missing && overlay===show) return
+    current=i;active=j;gap=missing;overlay=show
+    render()
   }
   function stop() {playing=false;cancelAnimationFrame(animation);$('play').textContent='播放'}
-  function go(m) {stop();seek(m)}
+  function go(m,entry) {stop();seek(m,entry)}
   function tick(now) {
     seek(time+(now-lastTick)*Number($('speed').value)/1000);lastTick=now
     if (time>=tail) stop();else animation=requestAnimationFrame(tick)
@@ -174,8 +250,14 @@ async function openReplay() {
   $('timeline').oninput=e=>go(Number(e.target.value))
   $('prev').onclick=()=>go(frames[Math.max(0,time>frames[current]?.m?current:current-1)].m)
   $('next').onclick=()=>go(frames[Math.min(frames.length-1,current+1)].m)
-  $('jump').onsubmit=e=>{e.preventDefault();const [m,s]=$('stamp').value.split(':').map(Number);go(m*60+s)}
-  for (const id of ['heat','arrows','supply']) $(id).onchange=render
+  function jump() {
+    if (!$('stamp').reportValidity()) return
+    const [m,s]=$('stamp').value.split(':').map(Number)
+    if (Number.isFinite(m*60+s)) go(m*60+s)
+  }
+  $('jump').querySelector('button').onclick=jump
+  $('stamp').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();jump()}}
+  for (const id of ['heat','arrows','supply','beliefs']) $(id).onchange=render
   $('side').onchange=()=>choose(null)
   $('clear').onclick=()=>choose(null)
   $('track').onfocus=stop

@@ -1,9 +1,8 @@
 import {mkdirSync,readFileSync,readdirSync,statSync,writeFileSync} from 'node:fs'
 import {basename,join} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {pairRounds} from './rounds.mjs'
-import {summarizeBattle} from './ledger.mjs'
-import {renderReport} from './report-page.mjs'
+import {loadEditions,renderEdition} from './dossier.mjs'
+import {replayAssets} from './assets.mjs'
 
 const files = process.argv.slice(2)
 if (!files.length) {
@@ -13,10 +12,14 @@ if (!files.length) {
   if (!recent.length) throw new Error('尚无本地或房主同步的战报。')
   files.push(recent[0].path)
 }
-const [rows,roster] = pairRounds(files.map(f=>readFileSync(f,'utf8')))
-const report = summarizeBattle(rows,roster)
+const collection = await loadEditions(files.map(f=>new File([readFileSync(f)],basename(f))))
 const dir = fileURLToPath(new URL('archive/attributed/',import.meta.url))
 mkdirSync(dir,{recursive:true})
-const target = join(dir,basename(files[0],'.jsonl')+'.html')
-writeFileSync(target,renderReport(report))
-console.log(target,report.complete ? '已结算' : '未见完整结算',report.coverage)
+const base = basename(files[0]).replace(/\.(jsonl|log|zip)$/i,'')
+for (const [index,title] of collection.editions.entries()) {
+  const {report,game} = collection.open(index)
+  const suffix = game ? `-${game.started.replace(/[: ]/g,'-')}-${index+1}` : ''
+  const target = join(dir,base+suffix+'.html')
+  writeFileSync(target,await renderEdition({report,game},game && replayAssets()))
+  console.log(target,title,report?.coverage??'',game ? `轨迹关联 ${game.links.length} · 决策 ${game.diary.length}` : '')
+}

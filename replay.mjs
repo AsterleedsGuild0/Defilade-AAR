@@ -23,9 +23,103 @@ export function matches(log) {
   return rounds
 }
 
-export function reduceReplay(source, rounds) {
+// Only the descriptions below, never a fragment of the order or a squad name.
+function decision(last,position) {
+  const goal=(text,index=0)=>{
+    // A forming order can also mention a separate assembly area. Never promote
+    // that second location to the target if the first one is malformed.
+    const coordinates=last.matchAll(/\(([^()]*)\)/g)
+    for (const [,pair] of coordinates) if (index--===0) {
+      const xy=pair.match(/^(-?\d{1,4}(?:\.\d+)?),\s*(-?\d{1,4}(?:\.\d+)?)$/)
+      if (xy) return {text,target:position(+xy[1],+xy[2])}
+      break
+    }
+    return {text}
+  }
+  let match
+  if ((match=last.match(/^taking point ([A-Z]) at \([^)]+\) with (\d{1,3}) men$/)))
+    return goal(`派 ${match[2]} 人争夺据点 ${match[1]}`)
+  if ((match=last.match(/^F\d+ ASSAULT goes \([^()]+\): \d+ sec, (\d{1,3}) men -> (?:point ([A-Z])|their base) \([^)]+\), defence (\d{1,3})\b/)))
+    return goal(`派 ${match[1]} 人突击${match[2]?'据点 '+match[2]:'敌方基地'}，估计防御值 ${match[3]}`,1)
+  if (/^F\d+ COMBINED forming against their base \(/.test(last)) return goal('集结多兵种部队，准备进攻敌方基地')
+  if (/^F\d+ COMBINED ends: \w+ too few for it, on to another flag$/.test(last)) return {text:'认为兵力不足，结束联合行动，转向其他据点'}
+  if (/^F\d+ COMBINED ends: answered: more of theirs round \(/.test(last)) return goal('认为附近敌军过多，结束联合行动')
+  if (/^F\d+ COMBINED ends: answered: nothing of theirs left round \(/.test(last)) return goal('认为附近已无敌军，结束联合行动')
+  if (/^F\d+ COMBINED lets a section of \d+ go:/.test(last)) return {text:'将一个步兵班撤出联合行动'}
+  if (/^F\d+ ASSAULT ends:/.test(last)) return {text:'结束突击行动'}
+  if (/^taking their base at \(/.test(last)) return goal('尝试夺取敌方基地')
+  if (/^their base at \([^)]+\) is held after all:/.test(last)) return goal('判断敌方基地仍有守军，撤回分队')
+  if (/^their base at \([^)]+\) stands open: in$/.test(last)) return goal('判断敌方基地防守空虚，准备进入')
+  if (/^their base at \([^)]+\) is ours$/.test(last)) return goal('认为已占领敌方基地')
+  if (/^\w+ \(\d+ men, off garrison\) raids their base at \(/.test(last)) return goal('调出驻军袭击敌方基地',1)
+  if (/^\w+ everything goes at their base$/.test(last)) return {text:'集中兵力进攻敌方基地'}
+  if (/^going for the supply drop at \(/.test(last)) return goal('前往争夺空投补给')
+  if (/^a pair out to look at \(/.test(last)) return goal('派两人前出侦察')
+  if (/^two men off the attack to dig the (factory|barracks) at \(/.test(last)) return goal('从进攻队伍抽调两人参与施工')
+  if (/^\w+ F\d+ meets at \(/.test(last)) return goal('指定集结位置')
+  if (/^\w+ does not meet at \(.+?: at \(/.test(last)) return goal('避开原集结点，改在新位置会合',1)
+  if (/^the lorry back on the road to \(/.test(last)) return goal('让卡车重新上路')
+  if (/^hunt: a raider on our road at \(/.test(last)) return goal('搜捕道路上的袭击者')
+  if (/^counter-attack: base hit,/.test(last)) return {text:'判断基地遇袭，组织反击'}
+  if (/^a section at \d+ of \d+ falls back by the drill$/.test(last)) return {text:'安排减员的步兵班后撤'}
+  if (/^RPG men against their armour:/.test(last)) return {text:'调集火箭筒手应对装甲威胁'}
+  if (/^I hold fewer flags and I bleed:/.test(last)) return {text:'判断据点处于劣势，计划炮击并从侧翼进攻'}
+  if (last==='the picket off a quiet point back to its section') return {text:'把据点哨兵调回原班'}
+  if (last==='ECHELON ordinary infantry orders paused') return {text:'暂停常规步兵调度'}
+  if (last==='ECHELON ordinary infantry orders resumed') return {text:'恢复常规步兵调度'}
+  return {text:'行动记录有变，未识别具体意图'}
+}
+
+function readDiary(head,minds,samples,frames,labels) {
+  const diary=[], previous=new Map(), points=[]
+  const limit=finite(head.half)&&head.half>0?Math.ceil(head.half):4096
+  let extent=0, index=0
+  function position(x,z) {
+    if (!finite(x)||!finite(z)||Math.abs(x)>limit||Math.abs(z)>limit) return
+    extent=Math.max(extent,Math.abs(x),Math.abs(z))
+    return [x,z]
+  }
+  if (Array.isArray(head.points)) for (const point of head.points) {
+    if (!Array.isArray(point)||typeof point[0]!=='string'||!/^[A-Z]$/.test(point[0])) continue
+    const xy=position(point[1],point[2])
+    if (xy) points.push([point[0],...xy])
+  }
+  // These layouts differ: hulls start with a type; men and bases start with X.
+  function contacts(list,kind) {
+    if (!Array.isArray(list)) return null
+    const result=[], x=kind===1?1:0
+    for (const v of list) {
+      if (!Array.isArray(v)||v.length!==(kind===0?3:4)) return null
+      const xy=position(v[x],v[x+1])
+      if (!xy) return null
+      result.push(xy)
+    }
+    return result
+  }
+  for (const {m,t,team,last,believes} of [...minds.values()].sort((a,b)=>a.m-b.m)) {
+    if (!last || last==='-' || previous.get(team)===last) continue
+    previous.set(team,last)
+    const note={m,team,...decision(last,position),
+      believes:['men','hulls','bases'].map((key,kind)=>contacts(believes?.[key],kind))}
+    // A pause can leave several different snapshots at exactly the same game time.
+    // Never compare with another tick, even one that displays the same MM:SS.
+    if (samples.get(m)?.t===t && team!=null) {
+      while (frames[index].m<m) index++
+      const f=frames[index], counts=[0,0,0]
+      for (const [key] of f.units) {
+        const [kind,side,name]=labels[key]
+        if (side!==team && (kind!==2 || name==='基地')) counts[kind]++
+      }
+      note.actual=counts.map((n,k)=>f.missing&(1<<k)?null:n)
+    }
+    diary.push(note)
+  }
+  return {diary,points,extent}
+}
+
+export function reduceReplay(source, rounds, onSample) {
   let head, match, skipped=0, repeats=0, partial=0
-  const samples = new Map()
+  const samples = new Map(), minds=new Map()
   for (const line of source.split('\n')) {
     if (!line.trim()) continue
     let row
@@ -37,8 +131,16 @@ export function reduceReplay(source, rounds) {
       if (candidates.length===1) match=candidates[0]
       continue
     }
-    if (row?.k!=='S') continue
-    if (!finite(row.m) || row.m<0 || !finite(row.t) || row.t<head.t-0.5 || (match && row.t>=match.until)) { skipped++; continue }
+    if (row?.k!=='S' && row?.k!=='M') continue
+    if (!finite(row.m) || row.m<0 || row.m>Number.MAX_SAFE_INTEGER/1000 || !finite(row.t) || row.t<head.t-0.5 || (match && row.t>=match.until)) { skipped++; continue }
+    if (row.k==='M') {
+      const team=[0,1].includes(row.team)?row.team:null, key=`${team}/${row.m}`
+      if (!minds.has(key)||minds.get(key).t<=row.t) {
+        const last=typeof row.mind==='string'?row.mind.match(/(?:^|\s)last="([^"]*)"(?:\s|$)/)?.[1]:undefined
+        minds.set(key,{m:row.m,t:row.t,team,last,believes:row.believes})
+      }
+      continue
+    }
     const prev=samples.get(row.m)
     if (prev) repeats++
     if (!prev || prev.t<=row.t) samples.set(row.m,row)
@@ -68,17 +170,20 @@ export function reduceReplay(source, rounds) {
           labels.push([kind,side,name,!!identity])
         }
         // Dense, local array offsets only; no original identifiers in the archive.
-        units.push([ids.get(identity)??labels.length-1,x,y])
+        const localKey=ids.get(identity)??labels.length-1
+        units.push([localKey,x,y])
+        if (identity && kind<2) onSample?.(m,localKey,kind,v)
         extent=Math.max(extent,Math.abs(x),Math.abs(y))
       }
     }
     if (missing) partial++
     frames.push({m,units,missing})
   }
-  const end=match?.end
+  const end=match?.end, observations=readDiary(head,minds,samples,frames,labels)
   return {started:head.started, mode:['CAMPAIGN','RTS'].includes(head.mode)?head.mode:'未知模式',
     start:match?.t, end:end?.t, result:end?.result??'未见结算', duration:end?.duration,
-    half:Math.max(1,extent,finite(head.half)?head.half:0), repeats,skipped,partial,gaps,labels,frames}
+    half:Math.max(1,extent,observations.extent,finite(head.half)?head.half:0), repeats,skipped,partial,gaps,labels,frames,
+    mindFrames:minds.size,diary:observations.diary,points:observations.points}
 }
 
 export function summarize(game) {

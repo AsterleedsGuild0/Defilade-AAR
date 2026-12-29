@@ -15,7 +15,7 @@ export function renderReport(report) {
   const known = a => a && a.team >= 0 && a.force >= 0
   const playerId = a => known(a) ? playerIds.get(playerKey(a)) ?? '' : ''
   const unitId = a => a && a.unit >= 0 ? unitIds.get(unitKey(a)) ?? '' : ''
-  const side = a => ['蓝方', '红方'][a.team] ?? '阵营未知'
+  const side = a => ['蓝方', '红方'][a.team] ?? (a.team >= 0 ? `阵营 ${esc(a.team + 1)}` : '阵营未知')
   const number = a => a.unit >= 0 ? `#${esc(a.unit)}` : '编号未知'
   const kind = a => esc(a.kind || '单位未知')
   const owner = a => esc(a.name || '归属未知')
@@ -100,6 +100,85 @@ export function renderReport(report) {
     const link = e.linked ? `<small>${e.type === 'death' ? '关联击倒' : '随后阵亡'}</small>` : ''
     return `<li class="log" data-type="${esc(e.type)}"${e.linked ? ' data-linked' : ''}><time>${clock(e.time, true)}</time><div>${actor(e.source, missing)}</div><b>${verbs[e.type]}${link}</b><div>${actor(e.victim, '受击方未知')}</div></li>`
   }
+  const recordLabel = p => `军籍 #${esc(p.record)}`
+  const bookLabel = p => `${side(p)} · ${p.epoch >= 0 ? `第 ${esc(p.epoch)} 册` : '册次未记'}`
+  const rankLabel = rank => typeof rank === 'number' ? `军衔编号 ${esc(rank)}` : `军衔 ${esc(rank)}`
+  const identity = p => `${p.name ? esc(p.name) : recordLabel(p)}${p.nickname ? `「${esc(p.nickname)}」` : ''}`
+  const pathLabel = a => `${kind(a)} ${number(a)}`
+  function biography(p) {
+    const {service, events, hulls, downs, recovered} = p
+    const first = service[0], last = service.at(-1)
+    const vehicles = new Set(service.filter(a => a.category === 'vehicle').map(a => a.unit))
+    const headline = hulls >= 2 ? `一人打掉 ${esc(hulls)} 辆车` :
+      vehicles.size >= 2 ? `辗转 ${vehicles.size} 辆车的乘员` :
+      recovered ? '倒下过，又站了起来' : downs >= 3 ? '一人撑起一条火线' :
+      service.length > 1 ? '编制在变，军籍没变' : '前线的一页'
+    const lines = []
+    if (first) {
+      lines.push(`<time>${clock(first.time)}</time>，最早见于${name(first)}麾下的 ${pathLabel(first)}。`)
+      if (service.some(a => a.force !== first.force || a.name !== first.name)) {
+        const chain = service.filter((a,i) => !i || a.force !== service[i-1].force || a.name !== service[i-1].name)
+        lines.push(`指挥官记录：${chain.map(name).join(' → ')}。`)
+      }
+    }
+    const hits = events.filter(e => e.type === (hulls ? 'hull' : 'down'))
+    if (hits.length) {
+      const targets = hits.slice(0,3).map(e => `${name(e.other)}的 ${pathLabel(e.other)}`)
+      lines.push(`<time>${clock(hits[0].time)}</time> 起，${hulls ? '击毁' : '击倒'}了${targets.join('、')}${hits.length > 3 ? '等目标' : ''}。`)
+    }
+    const death = events.find(e => e.type === 'death')
+    if (death) lines.push(`<time>${clock(death.time)}</time>，${pathLabel(death.actor)} 传来阵亡记录。`)
+    else if (first) lines.push(`${service.length > 1 ? `最后一次记下的编制是 ${pathLabel(last)}，` : ''}未见阵亡记录。`)
+    else lines.push('只留下军籍资料，未见单位履历。')
+    const ranks = p.changes.filter(c => c.rank != null)
+    return `<div class="career-bio">
+      <small>DEFILADE　/　${bookLabel(p)} · ${p.name ? recordLabel(p) : '未录姓名，以军籍代称'}</small>
+      <h3><bdi>${identity(p)}</bdi> · ${headline}</h3>
+      ${ranks.length ? `<p class="career-route">${ranks.map(c => rankLabel(c.rank)).join(' → ')}（观测值）</p>` : ''}
+      ${service.length > 1 ? `<p class="career-route">单位轨迹　${service.map(pathLabel).join(' → ')}</p>` : ''}
+      <p>${lines.join('')}</p>
+      <strong>击倒 ${esc(downs)} 次　击毁 ${esc(hulls)} 辆　恢复 ${esc(recovered)} 次</strong>
+    </div>`
+  }
+  function careerEntry(e) {
+    const {type, actor:a, other, otherRecord} = e
+    const rowActor = a => follow(a, `${squad(a)} · 单位 ${label(a)}`)
+    const target = other ? rowActor(other) + (otherRecord != null ? `（军籍 #${esc(otherRecord)}）` : '') : ''
+    let text
+    if (type === 'service') {
+      text = `${e.category === 'vehicle' ? '乘员' : '步兵'}　${rowActor(e)}`
+    } else if (type === 'profile') {
+      text = [e.name && `姓名 ${name(e)}`, e.nickname && `外号「${esc(e.nickname)}」`, e.rank != null && rankLabel(e.rank)].filter(Boolean).join(' · ')
+    } else if (type === 'loss') {
+      text = `曾乘载具 ${pathLabel(a)} ${target ? `被 ${target} 击毁` : '损失'}`
+    } else {
+      const action = type === 'downed' ? (target ? `被 ${target} 击倒` : '被击倒，来源未知') :
+        type === 'death' ? `阵亡${target ? `，此前被 ${target} 击倒` : ''}` :
+        type === 'linked' ? `此前击倒的 ${target} 随后阵亡` : `${verbs[type]} ${target}`
+      text = `${rowActor(a)}　${action}`
+    }
+    return `<li><time>${clock(e.time, true)}</time><div>${text}</div></li>`
+  }
+  function careerCard(p, i) {
+    const rows = [...p.service.map(a => ({...a,type:'service'})), ...p.changes.map(c => ({...c,type:'profile'})), ...p.events]
+    rows.sort((a,b) => a.time - b.time)
+    return `<div class="career-card"${i ? ' hidden' : ''}>${biography(p)}
+      <ol class="career-log" aria-label="军籍履历">${rows.map(careerEntry).join('')}</ol></div>`
+  }
+  function directory() {
+    if (!report.careers?.length) return '<p>没有可辨认的军籍记录。仅凭单位编号不能认定是同一个兵；可尝试导入房主的本地原始战报。</p>'
+    const list = report.careers.slice().sort((a,b) => b.hulls - a.hulls || b.downs - a.downs || b.service.length - a.service.length || a.record - b.record)
+    const options = list.map((p,i) => `<option value="${i}" data-record="${esc(p.record)}">${bookLabel(p)} · ${p.name ? recordLabel(p) + ' ' : ''}${identity(p)} · 击倒 ${esc(p.downs)} / 击毁 ${esc(p.hulls)}</option>`)
+    return `<div class="career-controls">
+      <input id="career-search" type="search" aria-label="查军籍、姓名、外号、指挥官或兵种" placeholder="军籍号 / 姓名 / 外号 / 指挥官 / 兵种" autocomplete="off">
+      <select id="career-select" aria-label="选择军籍">${options.join('')}</select>
+      <button id="career-prev" aria-label="上一份军籍">←</button><button id="career-next" aria-label="下一份军籍">→</button>
+    </div>
+    <div class="pager"><output id="career-count" aria-live="polite">共 ${list.length} 份军籍</output><button id="career-copy">复制小传</button></div>
+    <p id="career-status" role="status"></p>
+    <div id="career-cards">${list.map(careerCard).join('')}</div>
+    <p class="note">按本局同册、同阵营的军籍串联。时间是观测点，乘车不等于驾驶；车损不等于人亡。外号和军衔仅列实录。小传可能含玩家昵称，转发或截图前请确认。</p>`
+  }
   const playerOptions = players.map(p => playerId(p) === '' ? '' : `<option value="${playerId(p)}">${side(p)} · ${displayName(p)}</option>`)
   const unitOptions = units.filter(u => u.unit >= 0).sort((a, b) => a.unit - b.unit).map(u => `<option value="${unitId(u)}" data-p="${playerId(u)}">${number(u)} ${kind(u)} · ${side(u)} ${displayName(u)}</option>`)
   const ratio = (n, total) => total ? `${esc(n)} / ${esc(total)}` : '无样本'
@@ -108,7 +187,7 @@ export function renderReport(report) {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'">
 <title>${esc(started)} · Defilade 战地军报</title><style nonce="${nonce}">${reportStyle}</style></head>
 <body><main id="top"><header>
-  <div class="strip"><strong>DEFILADE　/　AFTER ACTION</strong><nav><a href="#score">战绩</a><a href="#timeline">交战记录 ↓</a></nav></div>
+  <div class="strip"><strong>DEFILADE　/　AFTER ACTION</strong><nav><a href="#score">战绩</a><a href="#careers">小兵的一生</a><a href="#timeline">交战记录 ↓</a></nav></div>
   <div class="mast"><h1>战地军报</h1><div>开局　<time>${esc(started || '时间未知')}</time><br>记录至　<time>${clock(duration, true)}</time></div><strong class="stamp${complete ? '' : ' partial'}">${complete ? '记录结束' : '记录未完'}</strong></div>
 </header>
 ${complete ? '' : '<p class="warning">未见完整的结束记录。以下只统计已收到的事件，后续战果和损失可能缺失。</p>'}
@@ -119,7 +198,8 @@ ${complete ? '' : '<p class="warning">未见完整的结束记录。以下只统
   <section><h2><small>02</small> 王牌单位</h2><div class="ranks">${column('击倒 · 次', shooters, 'downs')}${column('击毁 · 辆', hunters, 'hulls')}</div></section>
 </div>
 <p class="note">点指挥官或单位可追踪交锋。只有确认双方归属且阵营相对，才给出手方记战果。来源不明的损失仍列入记录。单位编号仅限本局。</p>
-<section id="timeline" tabindex="-1"><h2><small>03</small> 交战记录</h2>
+<section id="careers"><h2><small>03</small> 一个小兵的一生</h2>${directory()}</section>
+<section id="timeline" tabindex="-1"><h2><small>04</small> 交战记录</h2>
 <div class="coverage"><b>归属核对</b><span>击倒 ${ratio(c.downKnown, c.down)}</span><span>载具击毁 ${ratio(c.hullKnown, c.hull)}</span><span>阵亡关联击倒 ${ratio(c.linked, c.death)}</span><span>恢复 ${esc(c.recovered)} 次</span></div>
 <p class="note">以上为全场已确认数 / 记录数。时间从开局算起。阵亡行左侧是此前击倒该兵的单位，不代表补枪；载具损失若无击毁记录，不推定攻击者。</p>
 <div id="filters">
@@ -142,6 +222,64 @@ ${complete ? '' : '<p class="warning">未见完整的结束记录。以下只统
 
 function followBattle() {
   const get = id => document.getElementById(id)
+  if (location.href==='about:srcdoc') {
+    for (const link of document.querySelectorAll('a[href^="#"]')) link.onclick = e => {
+      e.preventDefault()
+      get(link.getAttribute('href').slice(1))?.scrollIntoView()
+    }
+  }
+  const choice = get('career-select')
+  if (choice) {
+    const search = get('career-search'), copy = get('career-copy'), status = get('career-status')
+    const prev = get('career-prev'), next = get('career-next')
+    const cards = get('career-cards').children, options = Array.from(choice.options)
+    let shown = cards[0]
+    function openCareer() {
+      if (shown) shown.hidden = true
+      shown = choice.value ? cards[Number(choice.value)] : null
+      if (shown) shown.hidden = false
+      const index = choice.selectedIndex, total = choice.options.length
+      prev.disabled = index <= 0
+      next.disabled = index + 1 >= total
+      choice.disabled = copy.disabled = !shown
+      get('career-count').textContent = total ? `第 ${index + 1} / ${total} 份军籍` : '没有匹配的军籍'
+      status.textContent = shown ? '' : '请换个关键词，或清空搜索框。'
+    }
+    choice.onchange = openCareer
+    prev.onclick = () => { choice.selectedIndex--; openCareer() }
+    next.onclick = () => { choice.selectedIndex++; openCareer() }
+    search.oninput = () => {
+      const query = search.value.trim().toLowerCase()
+      const number = query.match(/^(?:军籍\s*)?#?(\d+)$/)?.[1]
+      let matches = options
+      if (number) {
+        matches = options.filter(o => o.dataset.record === number)
+        if (!matches.length) matches = options.filter(o => o.dataset.record.startsWith(number))
+      } else if (query) {
+        matches = options.filter(o => cards[Number(o.value)].textContent.toLowerCase().includes(query))
+      }
+      choice.replaceChildren(...matches)
+      choice.selectedIndex = matches.length ? 0 : -1
+      openCareer()
+    }
+    copy.onclick = async () => {
+      const bio = shown.querySelector('.career-bio')
+      try {
+        await navigator.clipboard.writeText(bio.innerText)
+        if (!bio.closest('[hidden]')) status.textContent = '小传已复制，发送前请核对昵称。'
+      } catch {
+        // Sandboxed previews and local files may not have clipboard permission.
+        if (bio.closest('[hidden]')) return
+        const range = document.createRange()
+        range.selectNodeContents(bio)
+        const selection = window.getSelection()
+        selection.removeAllRanges()
+        selection.addRange(range)
+        status.textContent = '浏览器未允许自动复制。已选中小传，请手动复制。'
+      }
+    }
+    openCareer()
+  }
   const player = get('player'), unit = get('unit'), role = get('role'), type = get('event')
   const entries = Array.from(get('entries').children, row => ({
     row, source: row.children[1].firstElementChild.dataset, victim: row.children[3].firstElementChild.dataset
@@ -265,7 +403,18 @@ td:nth-child(3){color:var(--quiet)}
 .ace strong{font-size:22px}
 .ace:first-of-type strong{color:var(--red)}
 .ranks p{font-size:14px;padding-top:12px}
-#timeline{border-top:4px double;margin-top:24px;padding-top:20px;outline:0}
+#timeline,#careers{border-top:4px double;margin-top:24px;padding-top:20px;outline:0}
+.career-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) auto auto;gap:8px}
+.career-controls input,.career-controls button{min-width:0;background:var(--paper);color:var(--ink);border:1px solid;font:inherit;padding:8px 12px;border-radius:0}
+.career-controls button:enabled:hover{background:#f1bd8b}
+#career-status{font-size:14px;color:var(--red)}
+.career-bio{border:1px solid var(--ink);border-left:6px solid var(--red);background:#efeada;padding:clamp(12px,2vw,24px);break-inside:avoid}
+.career-bio h3{border:0;font:700 clamp(20px,2.5vw,29px)/1.4 var(--serif);color:var(--ink)}
+.career-bio strong{display:block;border-top:1px solid var(--rule);margin-top:12px;padding-top:10px}
+.career-route{font-size:14px;color:var(--blue);margin-bottom:6px}
+.career-log{list-style:none;padding:0;font-size:14px}
+.career-log li{display:grid;grid-template-columns:96px minmax(0,1fr);gap:10px;border-bottom:1px solid var(--rule);padding:8px 0}
+.career-log time{color:var(--red)}
 .coverage{display:flex;flex-wrap:wrap;gap:6px 24px;font-size:14px}
 #filters{display:grid;grid-template-columns:1.25fr 2fr 1fr 1.1fr auto;gap:8px;margin:16px 0 8px;background:var(--ink);padding:12px}
 select,#clear,.pager button{font-size:14px;padding:8px;background:var(--paper);color:var(--ink);border:1px solid var(--ink);border-radius:0}
@@ -298,7 +447,10 @@ footer{border-top:2px solid;margin-top:18px;padding-top:14px}
   .mast{flex-wrap:wrap;gap:10px;justify-content:space-between}
   .mast div{order:3;width:100%;text-align:left;font-size:13px}
   .mast br{display:none}.mast time{margin-right:12px;display:inline-block}
-  .strip{letter-spacing:0;font-size:11px}nav{gap:10px}.strip strong:before{display:none}
+  .strip{letter-spacing:0;font-size:11px;flex-wrap:wrap}nav{gap:10px}.strip strong:before{display:none}
+  .career-controls{grid-template-columns:minmax(0,1fr) auto auto;gap:5px}
+  #career-search{grid-column:1/-1;font-size:16px}
+  .career-log li{grid-template-columns:1fr;gap:3px}
   .stamp{font-size:15px;padding:4px 6px}
   figure{padding:12px}
   .log{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;font-size:14px;padding:10px 4px}
@@ -324,7 +476,7 @@ footer{border-top:2px solid;margin-top:18px;padding-top:14px}
 }
 @media print{
   body,main{background:white;box-shadow:none;padding:0}
-  nav,#filters,.pager,footer a,article button{display:none}
+  nav,#filters,.career-controls,#career-status,.pager,footer a,article button{display:none}
   figure{print-color-adjust:exact}
   .log,.ace,tr{break-inside:avoid}
 }

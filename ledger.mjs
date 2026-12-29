@@ -137,6 +137,182 @@ function hullEvidence(rows) {
   return {claims, contested, overlap}
 }
 
+// A military record follows a person, not a body, vehicle, or force. Keep
+// observations separate from scoring: only the adjudicated events below count.
+function serviceBook(rows, start, actor) {
+  const people = new Map(), profiles = [], snapshots = new Map(), wrecks = new Map()
+  const books = new Map(), sides = new Map()
+  function noteSide(epoch, team, record) {
+    if (id(team)<0 || id(record)<0) return
+    const key = `${epoch}:${record}`
+    sides.set(key, sides.has(key) && sides.get(key)!==team ? null : team)
+  }
+  let current = -1
+  for (const r of rows) {
+    if (r?.event === 'end') break
+    if (r?.event === 'book' && id(r.epoch) >= 0) books.set(r.sim_time, r.epoch)
+    if (current < 0 && id(r?.epoch) >= 0 &&
+        (r.event === 'book' || r.event === 'unit' || r.event === 'aar_down' || r.event === 'aar_hull' || r.event === 'veteran')) current = r.epoch
+  }
+  const body = (epoch, a) => `${epoch}:${a.team}:${a.unit}`
+  function person(epoch, team, record) {
+    const key = `${epoch}:${team}:${record}`
+    if (!people.has(key)) people.set(key, {epoch, team, record, service:[], changes:[], events:[],
+      downs:0, hulls:0, linked:0, deaths:0, recovered:0})
+    return people.get(key)
+  }
+
+  function serve(epoch, record, a, category, time) {
+    const p = person(epoch, a.team, record)
+    const last = p.service.at(-1)
+    if (!last || !sameUnit(last, a) || last.kind !== a.kind || last.name !== a.name || last.category !== category) {
+      p.service.push({...a, time, category})
+    } else if (time < last.time) {
+      // A native entry can precede the poll that first saw its actor.
+      last.time = time
+    }
+    return p
+  }
+
+  // Two different bodies can claim one record in the same scan. Neither
+  // establishes a transition or a unique occupant for that observation.
+  const poll = new Map()
+  let sampled
+  function snapshot(epoch, record, a, category, time) {
+    const key = `${epoch}:${a.team}:${record}`
+    if (poll.has(key)) {
+      const prior = poll.get(key)
+      if (!prior || !sameUnit(prior.a, a) || prior.category !== category || prior.a.kind !== a.kind) poll.set(key, null)
+    } else poll.set(key, {epoch, record, a, category, time})
+  }
+  function flush() {
+    for (const s of poll.values()) if (s) serve(s.epoch, s.record, s.a, s.category, s.time)
+    poll.clear()
+  }
+  function observe(r) {
+    if (poll.size && sampled !== r.sim_time) flush()
+    if (r.event === 'book' || (r.event === 'unit' && id(r.epoch) >= 0)) current = id(r.epoch)
+    if (r.event === 'veteran') {
+      if (id(r.epoch) >= 0 && id(r.record) >= 0) profiles.push(r)
+      return
+    }
+    if (r.event !== 'unit') {
+      noteSide(r.epoch ?? current, r.source_team ?? r.source?.team, r.source_record ?? r.source?.record)
+      noteSide(r.epoch ?? current, r.victim_team ?? r.victim?.team, r.victim_record ?? r.victim?.record)
+      return
+    }
+    if (id(r.team) < 0 || id(r.unit) < 0 || !Number.isFinite(r.sim_time)) return
+    // Legacy collectors scanned units before emitting the book in the same poll.
+    const epoch = r.epoch == null ? books.get(r.sim_time) ?? current : id(r.epoch)
+    if (r.epoch != null && epoch < 0) return
+    const vehicle = r.category === 'vehicle'
+    if (vehicle ? !Array.isArray(r.crew_records) : r.category !== 'soldier' || id(r.record) < 0) return
+    if (vehicle) for (const record of r.crew_records) noteSide(epoch, r.team, record)
+    else noteSide(epoch, r.team, r.record)
+    if (r.dead) return
+    const a = actor(r), time = Math.max(0, r.sim_time - start)
+    sampled = r.sim_time
+    snapshots.set(body(epoch, a), r)
+    if (vehicle) {
+      for (const record of r.crew_records) if (id(record) >= 0) snapshot(epoch, record, a, r.category, time)
+    } else snapshot(epoch, r.record, a, r.category, time)
+  }
+
+  function participant(epoch, raw, a, record, time, allowVehicle) {
+    if (!a || a.team < 0 || a.unit < 0 || !raw) return
+    const vehicle = raw.category === 'vehicle'
+    if (vehicle && (!allowVehicle || record == null)) return
+    record ??= raw.record
+    if (id(record) < 0 || (raw.record != null && raw.record !== record)) return
+    if (poll.size && poll.get(`${epoch}:${a.team}:${record}`) === null) return
+    const unit = snapshots.get(body(epoch, a))
+    if (unit && (unit.category !== raw.category ||
+        (vehicle ? !unit.crew_records.includes(record) : unit.record !== record))) return
+    return serve(epoch, record, a, vehicle ? 'vehicle' : 'soldier', time)
+  }
+
+  function native(r, event) {
+    if (r.epoch != null && id(r.epoch) < 0) return
+    if (r.epoch != null) current = r.epoch
+    const {source, victim, time, type} = event
+    const from = participant(current, r.source, source, r.source_record, time, true)
+    const to = type === 'down' && (r.victim_team == null || r.victim_team === victim.team)
+      ? participant(current, r.victim, victim, r.victim_record, time, false) : undefined
+    if (from) {
+      from[type === 'down' ? 'downs' : 'hulls']++
+      from.events.push({time, type, actor:source, other:victim, otherRecord:to?.record})
+    }
+    if (to) to.events.push({time, type:'downed', actor:victim, other:source, otherRecord:from?.record})
+    return {from, to}
+  }
+
+  function casualty(r, event, down) {
+    const {victim, time, type} = event
+    if ((r.unit != null && r.unit !== victim.unit) || (r.epoch != null && id(r.epoch) < 0)) return
+    const epoch = r.epoch ?? current
+    const to = participant(epoch, r.victim, victim, r.victim_record, time, false)
+    if (!to) return
+    const from = event.linked && down?.to === to ? down.from : undefined
+    if (from) {
+      from.linked++
+      from.events.push({time, type:'linked', actor:event.source, other:victim, otherRecord:to.record})
+    }
+    to[type === 'death' ? 'deaths' : 'recovered']++
+    to.events.push({time, type, actor:victim, other:from ? event.source : null, otherRecord:from?.record})
+  }
+
+  function loss(r, event) {
+    const epoch = r.epoch == null ? current : id(r.epoch)
+    if (event.victim.unit >= 0) wrecks.set(body(epoch, event.victim), event)
+  }
+
+  function readProfiles() {
+    // A teamless observation is usable only if exactly one side owns this
+    // number throughout this book, including observations later in the file.
+    for (const r of profiles) if (id(r.team) >= 0) person(r.epoch, r.team, r.record)
+    for (const p of people.values()) noteSide(p.epoch, p.team, p.record)
+    profiles.sort((a,b) => a.sim_time - b.sim_time)
+    for (const r of profiles) {
+      const team = r.team ?? sides.get(`${r.epoch}:${r.record}`)
+      const p = id(team) >= 0 && people.get(`${r.epoch}:${team}:${r.record}`)
+      if (!p || !Number.isFinite(r.sim_time)) continue
+      let change
+      for (const field of ['name','nickname','rank']) {
+        const raw = r[field]
+        const value = typeof raw === 'string' ? raw.trim() : field === 'rank' && id(raw) >= 0 ? raw : null
+        if (value == null || value === '' || p[field] === value) continue
+        change ??= {time:Math.max(0, r.sim_time - start)}
+        change[field] = p[field] = value
+      }
+      if (change) p.changes.push(change)
+    }
+  }
+
+  function finish() {
+    if (poll.size) flush()
+    if (profiles.length) readProfiles()
+    const careers = []
+    for (const p of people.values()) {
+      if (!p.service.length && !p.changes.length) continue
+      p.service.sort((a,b) => a.time - b.time)
+      let seen
+      for (const a of p.service) {
+        if (a.category !== 'vehicle' || seen?.has(a.unit)) continue
+        const loss = wrecks.get(body(p.epoch, a))
+        if (!loss || loss.time < a.time) continue
+        // The hull was lost. We do not know who was still inside.
+        seen ??= new Set()
+        seen.add(a.unit)
+        p.events.push({time:loss.time, type:'loss', actor:loss.victim, other:loss.source})
+      }
+      p.events.sort((a,b) => a.time - b.time)
+      careers.push(p)
+    }
+    return careers
+  }
+  return {observe, native, casualty, loss, finish}
+}
+
 export function summarizeBattle(rows, rosterRows = []) {
   const begin = rows.find(r => r?.event === 'begin')
   const start = Number.isFinite(begin?.sim_time) ? begin.sim_time : 0
@@ -176,7 +352,9 @@ export function summarizeBattle(rows, rosterRows = []) {
     if (field) stat[field]++
   }
 
+  const book = serviceBook(rows, start, actor)
   for (const r of rows) {
+    if (r) book.observe(r)
     const native = r?.event === 'aar_down' || r?.event === 'aar_hull'
     if (!native && r?.event !== 'soldier_death' && r?.event !== 'soldier_recovered' && r?.event !== 'vehicle_loss' && r?.event !== 'end') continue
     const key = native ? ref(r) : null
@@ -210,7 +388,8 @@ export function summarizeBattle(rows, rosterRows = []) {
         score(source, hull ? 'hulls' : 'downs')
       }
       score(victim, hull ? 'losses' : null)
-      if (!hull && unit >= 0) activeDown.set(unit, {key, event})
+      const participants = book.native(r, event)
+      if (!hull && unit >= 0) activeDown.set(unit, {key, event, participants})
     } else if (hull) {
       event.type = 'loss'
       coverage.hull++
@@ -222,6 +401,7 @@ export function summarizeBattle(rows, rosterRows = []) {
         event.type = 'recovered'
         coverage.recovered++
         score(victim, 'recovered')
+        book.casualty(r, event)
         continue
       }
       event.type = 'death'
@@ -230,15 +410,18 @@ export function summarizeBattle(rows, rosterRows = []) {
       // Death is observed independently. Only an explicit native reference in
       // this uninterrupted episode links it to an attacker, never a hit hint.
       const link = r.preceding_down
-      if (!down?.key || down.key !== ref(link) || !down.event.source || !sameUnit(victim, down.event.victim)) continue
-      if (link.source && !sameUnit(link.source, down.event.source)) continue
-      event.source = down.event.source
-      event.linked = down.event.linked = true
-      coverage.linked++
-      score(event.source, 'linked')
+      if (down?.key && down.key === ref(link) && down.event.source && sameUnit(victim, down.event.victim) &&
+          (!link.source || sameUnit(link.source, down.event.source))) {
+        event.source = down.event.source
+        event.linked = down.event.linked = true
+        coverage.linked++
+        score(event.source, 'linked')
+      }
+      book.casualty(r, event, down?.participants)
     }
+    if (hull) book.loss(r, event)
   }
   events.sort((a,b) => a.time - b.time)
   return {started:typeof begin?.started === 'string' ? begin.started : '', duration, complete,
-    players:[...players.values()], units:[...units.values()], events, coverage}
+    players:[...players.values()], units:[...units.values()], events, coverage, careers:book.finish()}
 }

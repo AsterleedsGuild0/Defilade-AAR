@@ -1,6 +1,7 @@
 extends RefCounted
 
 const FLUSH_MS := 5000
+const ANCHOR_SECONDS := 5.0
 # One delayed 250 ms poll, bounded independently of a paused/stalled simulation.
 const WRECK_GRACE_MS := 750
 const WRECK_GRACE_S := 0.75
@@ -25,6 +26,12 @@ var _wrecks := []
 var _book: Node
 var _cursor := 0
 var _epoch := 0
+var _unit_epoch := 0
+var _tail := 0
+var _journal_ready := false
+var _probe
+var _anchor_at = null
+var _anchors = null
 var _events := 0
 var _deaths := 0
 var _downs := 0
@@ -39,6 +46,10 @@ func begin(path: String, game: Node, state: Dictionary, names: bool, sink: Calla
 		_file = FileAccess.open(path, FileAccess.WRITE)
 	if _file == null:
 		push_warning("battle_reports: cannot open the local battle record; continuing live capture")
+	else:
+		var script = load(get_script().resource_path.get_base_dir().path_join("veterans.gd"))
+		if script != null and script.can_instantiate():
+			_probe = script.new()
 	_arena = game.get("arena").get_instance_id()
 	_names = names
 	_clock(game)
@@ -58,16 +69,23 @@ func _clock(game: Node) -> void:
 	_sim = t if t is int or (t is float and is_finite(t)) else null
 
 
-func _emit(row: Dictionary) -> void:
+# Local probes never reach the live sink. Enrich existing rows without changing
+# the dictionaries the sink sees (it can retain them past this poll).
+func _local(row: Dictionary, extra = null) -> void:
 	row.elapsed_ms = _now
 	row.sim_time = _sim
 	if _file != null:
-		if _file.store_line(JSON.stringify(row, "", false)):
+		var data: Dictionary = row if extra == null else row.merged(extra, true)
+		if _file.store_line(JSON.stringify(data, "", false)):
 			_dirty = true
 		else:
 			_file.close()
 			_file = null
 			push_warning("battle_reports: local battle write failed; continuing live capture")
+
+
+func _emit(row: Dictionary, extra = null) -> void:
+	_local(row, extra)
 	_sink.call(row)
 
 
@@ -172,7 +190,7 @@ func _number(value) -> int:
 
 
 func _record_id(obj) -> int:
-	return _number(obj.get("id")) if is_instance_valid(obj) else -1
+	return _number(obj.get("id")) if obj is Dictionary or (typeof(obj) == TYPE_OBJECT and is_instance_valid(obj)) else -1
 
 
 func _append_records(records) -> void:
@@ -202,7 +220,8 @@ func _crew(v, prior):
 func _position(u) -> Array:
 	if u is Node3D and u.is_inside_tree():
 		var p: Vector3 = u.global_position
-		return [snappedf(p.x, 0.1), snappedf(p.z, 0.1)]
+		if is_finite(p.x) and is_finite(p.z):
+			return [snappedf(p.x, 0.1), snappedf(p.z, 0.1)]
 	return []
 
 
@@ -247,19 +266,51 @@ func _scan(units, vehicle: bool) -> void:
 			prior.erase("down_credit")
 			prior.since = _poll_id
 		prior.seen = _poll_id
-		if fresh or prior.owner != owner or prior.kind != kind or prior.crew != crew:
-			prior.merge({"team":team, "force":force_id, "owner":owner, "kind":kind, "record":rid, "crew":crew}, true)
+		var changed: bool = fresh or prior.owner != owner or prior.kind != kind or prior.crew != crew
+		var new_epoch: bool = fresh or prior.epoch != _unit_epoch
+		if new_epoch and not fresh:
+			prior.erase("down_credit")
+			prior.since = _poll_id
+			prior.epoch = _unit_epoch
+		# Some recorders assign the ID after spawn. Only accept explicit replay
+		# fields, never the military, observation, network or Godot instance ID.
+		var observed := _number(u.get("replay_id"))
+		var replay := observed
+		if _file != null and replay < 0:
+			replay = _number(u.get("_replay_id"))
+			if replay < 0 and u.has_meta("replay_id"):
+				replay = _number(u.get_meta("replay_id"))
+		var anchor: bool = _anchors != null and replay < 0 and not dead
+		var position = null
+		if changed or (_file != null and (new_epoch or replay != prior.replay)):
+			prior.merge({"team":team, "force":force_id, "owner":owner, "kind":kind, "record":rid,
+				"crew":crew, "epoch":_unit_epoch, "replay":replay}, true)
 			var row := _actor(prior)
 			row.event = "unit"
 			row.dead = dead
-			row.xz = _position(u)
-			for field in ["net_id", "replay_id"]:
-				var observed := _number(u.get(field))
-				if observed >= 0:
-					row[field] = observed
+			position = _position(u)
+			row.xz = position
+			var net_id := _number(u.get("net_id"))
+			if net_id >= 0:
+				row.net_id = net_id
+			if observed >= 0:
+				row.replay_id = observed
 			if vehicle:
 				row.crew_records = crew
-			_emit(row)
+			var extra := {}
+			if _unit_epoch > 0:
+				extra.epoch = _unit_epoch
+			if replay >= 0 and observed < 0:
+				extra.replay_id = replay
+			if changed:
+				_emit(row, extra if not extra.is_empty() else null)
+			else:
+				_local(row, extra)
+		if anchor:
+			if position == null:
+				position = _position(u)
+			if not position.is_empty():
+				_anchors.append([prior.unit, position])
 		if vehicle and not prior.dead and dead:
 			_loss(u, prior)
 		elif not vehicle and ((dead and not prior.dead) or prior.downed != down):
@@ -406,32 +457,38 @@ func _attribute(row: Dictionary, hull: bool, initial: bool) -> void:
 				target.down_credit = {"epoch":row.epoch, "index":row.index, "source":row.source}
 
 
-func _aar(book: Node) -> void:
-	if not is_instance_valid(book):
-		return
-	var entries = book.get("aar")
-	if not entries is Array:
-		return
-	var initial: bool = _book != book or _cursor > entries.size()
-	if initial:
-		_book = book
-		_cursor = 0
-		_epoch += 1
-		_wrecks.clear()
-		_emit({"event":"book", "epoch":_epoch, "initial_size":entries.size()})
+# A clear and refill can fit between samples. Check the consumed boundary in
+# O(1) without holding a game-owned entry or walking the entire journal.
+func _boundary(entry) -> int:
+	if not entry is Array:
+		return hash(entry) if typeof(entry) in [TYPE_BOOL, TYPE_FLOAT, TYPE_INT] else typeof(entry)
+	var mark: int = entry.size()
+	for i in mini(32, entry.size()):
+		var value = entry[i]
+		var kind := typeof(value)
+		mark = mark * 31 + kind
+		if kind == TYPE_BOOL or kind == TYPE_FLOAT or kind == TYPE_INT:
+			mark = mark * 31 + hash(value)
+	return mark
+
+
+func _rewound(entries: Array) -> bool:
+	return _cursor > entries.size() or (_cursor > 0 and _boundary(entries[_cursor - 1]) != _tail)
+
+
+func _aar(entries: Array, records, initial: bool) -> void:
 	if _cursor == entries.size():
 		return
 	var batch := []
-	var records = book.get("aar_recs")
 	while _cursor < entries.size():
 		var e = entries[_cursor]
 		_cursor += 1
-		if not e is Array or e.is_empty() or e[0] not in [0, 2]:
+		if not e is Array or e.is_empty() or e[0] not in [0, 2] or e.size() < (8 if e[0] == 2 else 9):
+			if _file != null and _probe != null:
+				batch.append({"event":"native_event", "epoch":_epoch, "index":_cursor - 1})
 			continue
 		var hull: bool = e[0] == 2
 		var i := 6 if hull else 7
-		if e.size() < i + 2:
-			continue
 		var rid := _number(e[i])
 		var row := {"event":"aar_hull" if hull else "aar_down", "epoch":_epoch, "index":_cursor - 1,
 			"victim_team":_number(e[3]), "victim_kind":_number(e[2] if hull else e[6]),
@@ -440,30 +497,75 @@ func _aar(book: Node) -> void:
 			row.native_time = e[1]
 		if hull and (e[4] is int or e[4] is float) and (e[5] is int or e[5] is float) and is_finite(e[4]) and is_finite(e[5]):
 			row.xz = [e[4], e[5]]
-			_claim_wreck(row)
+			if not initial:
+				_claim_wreck(row)
 		if not hull:
 			row.victim_record = _number(e[2])
 		if rid >= 0 and records is Dictionary:
 			var rec = records.get(rid)
 			if rec == null:
 				rec = records.get(str(rid))
-			if is_instance_valid(rec):
+			if typeof(rec) == TYPE_OBJECT and is_instance_valid(rec):
 				row.source_role = _number(rec.get("role"))
 		batch.append(row)
+	_tail = _boundary(entries[_cursor - 1])
 	for row in batch:
+		var extra = _probe.describe(entries[row.index]) if _file != null and _probe != null else null
+		if row.event == "native_event":
+			_local(row, extra)
+			continue
+		if extra != null and row.has("xz") and (extra.values[4] == null or extra.values[5] == null):
+			extra.xz = null
 		_attribute(row, row.event == "aar_hull", initial)
 		_events += 1
-		_emit(row)
+		_emit(row, extra)
 
 
 func poll(game: Node) -> void:
-	_clock(game)
+	_sample(game, false)
+
+
+func _sample(game: Node, final: bool) -> void:
 	_poll_id += 1
-	if not _wrecks.is_empty():
-		_expire_wrecks()
-	_scan(game.get("soldiers"), false)
-	_scan(game.get("vehicles"), true)
-	_aar(game.get_node_or_null("VeteranBook"))
+	var book: Node = game.get_node_or_null("VeteranBook") if game != null else _book
+	if game != null:
+		_clock(game)
+		if not _wrecks.is_empty():
+			_expire_wrecks()
+	else:
+		_wrecks.clear()
+	var entries = book.get("aar") if is_instance_valid(book) else null
+	var records = book.get("aar_recs") if is_instance_valid(book) else null
+	var available: bool = entries is Array or records is Dictionary or records is Array
+	var initial: bool = available and (not is_instance_valid(_book) or _book != book or (entries is Array and _rewound(entries)))
+	if initial:
+		_book = book
+		_cursor = 0
+		_journal_ready = false
+		_epoch += 1
+		_wrecks.clear()
+	_unit_epoch = _epoch if available else 0
+	if game != null:
+		if _file != null and _sim != null and (_anchor_at == null or _sim >= _anchor_at + ANCHOR_SECONDS):
+			_anchor_at = _sim
+			_anchors = []
+		_scan(game.get("soldiers"), false)
+		_scan(game.get("vehicles"), true)
+		if _anchors != null:
+			if not _anchors.is_empty():
+				_local({"event":"anchors", "positions":_anchors})
+			_anchors = null
+	# Some builds expose personnel before the journal. Existing rows cannot
+	# be credited to the bodies present when the journal first becomes visible.
+	var first_entries: bool = entries is Array and not _journal_ready
+	if first_entries:
+		_journal_ready = true
+		_emit({"event":"book", "epoch":_epoch, "initial_size":entries.size()})
+	var changed: bool = entries is Array and _cursor < entries.size()
+	if changed:
+		_aar(entries, records, first_entries)
+	if _file != null and _probe != null and available:
+		_probe.sample(records, _epoch, _now, changed, final, _local)
 	_flush_casualties()
 	if _file != null and _dirty and _now >= _next_flush:
 		_file.flush()
@@ -473,16 +575,14 @@ func poll(game: Node) -> void:
 
 func finish(game: Node, reason: String) -> void:
 	if is_instance_valid(game) and same_arena(game):
-		poll(game)
+		_sample(game, true)
 	else:
 		_now = Time.get_ticks_msec()
 		# Teardown can remove the arena before its book. Do not sample a new
 		# arena's units or reuse stale bodies to attribute the last entries.
 		if is_instance_valid(_book) and (not is_instance_valid(game) or not is_instance_valid(game.get("arena"))):
-			_poll_id += 1
-			_wrecks.clear()
-			_aar(_book)
-	_emit({"event":"end", "reason":reason, "observed_units":_serial, "aar_available":_epoch > 0,
+			_sample(null, true)
+	_emit({"event":"end", "reason":reason, "observed_units":_serial, "aar_available":_journal_ready,
 		"aar_events":_events, "vehicle_losses":_losses, "soldier_downs":_downs, "soldier_deaths":_deaths,
 		"deaths_with_native_down":_linked_deaths, "native_hulls_with_source":_linked_hulls})
 	if _file != null:

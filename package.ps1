@@ -8,7 +8,7 @@ $release = "BattleReports-v$version"
 $stage = Join-Path $dest ([guid]::NewGuid().ToString())
 try {
     $plugin = New-Item -ItemType Directory -Path "$stage/$path" -Force
-    foreach ($file in 'plugin.json','main.gd','capture.gd','battle.gd','wire.gd','events.gd','channel.gd') {
+    foreach ($file in 'plugin.json','main.gd','capture.gd','battle.gd','veterans.gd','wire.gd','events.gd','channel.gd') {
         Copy-Item -LiteralPath "$source/$file" -Destination $plugin.FullName
     }
     node "$PSScriptRoot/pack-viewer.mjs" "$stage/BattleReports.html"
