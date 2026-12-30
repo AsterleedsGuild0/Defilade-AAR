@@ -7,7 +7,7 @@ async function openReplay() {
   $('data').remove()
   const json=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
   const game=await new Response(json).json()
-  const {frames,labels,summary,gaps,diary=[],points=[]}=game, lastSample=frames.at(-1).m
+  const {frames,labels,summary,gaps,diary=[],points=[],health=[]}=game, lastSample=frames.at(-1).m
   const tail=Math.max(lastSample,diary.at(-1)?.m??0)
   $('archive').hidden=!!game.embedded
   const ctx=$('field').getContext('2d'), ruler=$('marks').getContext('2d')
@@ -25,7 +25,10 @@ async function openReplay() {
       if (!firstSeen.has(key)) firstSeen.set(key,f.m)
     }
   }
-  const model=k=>teams[labels[k][1]]+' '+labels[k][2]
+  function model(k) {
+    const owners=links.get(k)
+    return `${teams[labels[k][1]]} ${labels[k][2]} · 回放 #${k+1}`+(owners?.length===1?` · ${owners[0].owner}`:'')
+  }
   const truck=k=>/^(AMMO )?TRUCK$/.test(labels[k][2])
   const visible=k=>$('side').value==='all'||Number($('side').value)===labels[k][1]
   let current=-1, time=0, playing=false, selected=null, pair=null, lastTick, animation
@@ -40,20 +43,106 @@ async function openReplay() {
   $('proof').textContent=(game.start==null?'未匹配到唯一开局':`同启动 MATCH · t=${game.start}s 开局`+(game.end==null?'，未见胜负':` → ${game.end}s 结算`))+
     `。末帧 ${clock(lastSample)} 蓝方基地 ${summary.bases??'未知'}。`+(peak?`蓝方载具同帧峰值 ${peak.n}（${clock(peak.m)}）。`:'')+
     `\n${frames.length} 个采样时刻；局内时间相同保留最新 t，合并 ${game.repeats} 帧。缺字段 ${game.partial} 帧，跳过 ${game.skipped} 条。黄条为超过 2 秒的间隔（${gaps.length} 处）。`
-  $('limits').textContent='平面坐标，纵轴向下，无地形。点击符号跟踪，白线为最近 90 秒。箭头为载具近 20 秒净位移；黄线为卡车近 90 秒路径；热图为近 60 秒步兵与载具分格停留量（按采样间隔加权）。均不跨断档。基地按建筑类型 −1 统计。消失不等于击毁，位置不证明交战、运输成果或玩家贡献。'
+  $('limits').textContent='平面坐标，纵轴向下，无地形。点击符号跟踪，白线为最近 90 秒。箭头为载具近 20 秒净位移；黄线为卡车近 90 秒路径；热图为近 60 秒步兵与载具分格停留量（按采样间隔加权）。均不跨断档。兵力、热图和蓝方故事不计已标记的残骸。基地按建筑类型 −1 统计。消失不等于击毁，位置不证明交战、运输成果或玩家贡献。'
   for (const [a,b] of gaps) {
     ruler.fillStyle='#f1c375'; ruler.fillRect(1200*a/tail,0,Math.max(2,1200*(b-a)/tail),15)
     const btn=document.createElement('button'); btn.textContent=clock(a)+'–'+clock(b)
     btn.onclick=()=>go((a+b)/2); $('gaps').append(btn)
   }
+  const histories=new Map(), eventButtons=new Map(), historyButtons=new Map()
+  const changeNames={damage:'受损',loss:'损失',rise:'血量回升'}
+  const models=new Set()
+  for (const [kind,,name] of labels) if (kind===1) models.add(name)
+  for (const name of [...models].sort()) $('vehicleModel').add(new Option(name,name))
+  for (const row of health) {
+    if (!histories.has(row.key)) histories.set(row.key,[])
+    histories.get(row.key).push(row)
+  }
+  function locate(m,key) {
+    go(m)
+    if (selected!==key || pair!=null) choose(key)
+    if (matchMedia('(max-width:950px)').matches) $('field').scrollIntoView({block:'start'})
+  }
+  function changeButton(row,full) {
+    const {m,key,kind,from,to,wreck}=row
+    const btn=document.createElement('button')
+    const reading=kind==='sample'?(wreck===1?'已毁 · ':'')+`血量 ${to??'未知'}`:
+      `${changeNames[kind]} ${from??'—'} → ${to??'—'}`
+    btn.textContent=`${clock(m)}　${reading}`+(full?` · ${model(key)}`:'')
+    btn.dataset.m=m; btn.dataset.kind=kind; btn.dataset.key=key
+    btn.onclick=()=>locate(m,key)
+    return btn
+  }
+  let highlighted
+  function highlight(row) {
+    if (highlighted===row) return
+    for (const buttons of [eventButtons,historyButtons]) {
+      buttons.get(highlighted)?.removeAttribute('aria-current')
+      buttons.get(row)?.setAttribute('aria-current','time')
+    }
+    highlighted=row
+  }
+  function filterHealth() {
+    const name=$('vehicleModel').value, kind=$('healthKind').value
+    const list=document.createDocumentFragment()
+    const totals={damage:0,loss:0,rise:0}
+    let hasHP=false,hasFlag=false
+    eventButtons.clear()
+    for (const row of health) {
+      if (!visible(row.key) || (name && labels[row.key][2]!==name)) continue
+      if (row.to!=null) hasHP=true
+      if (row.wreck!=null) hasFlag=true
+      if (row.kind==='sample') continue
+      totals[row.kind]++
+      if (kind && row.kind!==kind) continue
+      const btn=changeButton(row,true)
+      if (row===highlighted) btn.setAttribute('aria-current','time')
+      eventButtons.set(row,btn); list.append(btn)
+    }
+    $('healthEvents').replaceChildren(list)
+    $('healthStatus').textContent=(hasHP?`受损 ${totals.damage} · 血量回升 ${totals.rise}`:'未记录有效血量')+
+      (hasFlag?` · 损失 ${totals.loss}`:' · 无有效损毁标记')+(eventButtons.size?'':'。当前筛选没有可定位的变化。')
+  }
+  $('vehicleModel').onchange=$('healthKind').onchange=filterHealth
+  filterHealth()
+  function showHistory(key) {
+    highlight(null)
+    historyButtons.clear()
+    $('healthDetail').hidden=labels[key]?.[0]!==1
+    if ($('healthDetail').hidden) return
+    const rows=histories.get(key)??[], end=rows.at(-1)
+    const loss=end?.kind==='loss'?end:null
+    $('historyTitle').textContent=`${model(key)} · `+(rows.some(r=>r.to!=null)?'血量记录':'血量未知')
+    const list=document.createDocumentFragment()
+    for (const row of rows) {
+      const btn=changeButton(row,false)
+      historyButtons.set(row,btn); list.append(btn)
+    }
+    $('healthHistory').replaceChildren(list)
+    $('beforeLoss').hidden=!loss
+    $('afterLoss').hidden=!loss?.drift
+    if (!loss) {
+      $('drift').textContent=end?.wreck===1?'观测到残骸，无法确认损失时刻。':''
+      return
+    }
+    const {m,x,y,drift}=loss
+    $('drift').textContent=`${clock(m)} 损失采样点 (${x}, ${y})。`+(drift?
+      `毁后最远平面位移 ${drift.distance.toFixed(1)} 米，${clock(drift.m)} 到达 (${drift.x}, ${drift.y})。`:
+      '无连续的后续残骸采样，毁后位移未知。')
+    const start=tracks.get(key).find(p=>p.m>=m-15)
+    $('beforeLoss').textContent=`${clock(start.m)} 回看损失前轨迹`
+    $('beforeLoss').onclick=()=>locate(start.m,key)
+    if (drift) $('afterLoss').onclick=()=>locate(drift.m,key)
+  }
   const methods={id:'编号核对',anchors:'位置核对',wreck:'战损位置核对'}
   function choose(key,other=null) {
     selected=key; pair=other
-    if (key!=null && !visible(key)) $('side').value='all'
+    if (key!=null && !visible(key)) { $('side').value='all'; filterHealth() }
     const related=links.get(key)
     $('links').hidden=!related
-    $('links').textContent=related?related.map(l=>`${clock(l.m)}　采集器：${l.owner} · #${l.unit}（${methods[l.method]??'位置核对'}）`).join('\n')+
+    $('links').textContent=related?related.map(l=>`${clock(l.m)}　回放 #${key+1} ↔ 采集器 #${l.unit} · ${l.owner}（${methods[l.method]??'位置核对'}）`).join('\n')+
       '\n仅用于核对轨迹与采集器归属，不判定战果。':''
+    showHistory(key)
     render()
   }
   const heading=d=>`${clock(d.m)}　${teams[d.team]??'阵营未知'} AI · ${d.text}`+(d.target?` (${d.target.join(', ')})`:'')
@@ -84,8 +173,10 @@ async function openReplay() {
   }
   for (const s of summary.stories) {
     const btn=document.createElement('button')
-    btn.innerHTML=`<b>${clock(s.m)}　${s.title} ↗</b><p>${s.text}</p>`
-    btn.onclick=()=>{ $('side').value='all'; go(s.m); choose(s.key??null,s.other??null) }
+    const title=document.createElement('b'), text=document.createElement('p')
+    title.textContent=`${clock(s.m)}　${s.title} ↗`; text.textContent=s.text
+    btn.append(title,text)
+    btn.onclick=()=>{ if ($('side').value!=='all') { $('side').value='all'; filterHealth() } go(s.m); choose(s.key??null,s.other??null) }
     $('stories').append(btn)
   }
   if (!summary.stories.length) $('stories').textContent='没有足够的装备或基地采样。'
@@ -105,8 +196,8 @@ async function openReplay() {
     for (let j=i;j>=0 && now-frames[j].m<60;j--) {
       const f=frames[j], dt=j===i?1:frames[j+1].m-f.m
       if (dt>2) break
-      for (const [k,x,y] of f.units) {
-        if (!visible(k)||labels[k][0]===2) continue
+      for (const [k,x,y,,wreck] of f.units) {
+        if (wreck===1||!visible(k)||labels[k][0]===2) continue
         cells[labels[k][1]*900+Math.floor(pos(y)/30)*30+Math.floor(pos(x)/30)]+=dt
       }
     }
@@ -116,26 +207,36 @@ async function openReplay() {
     }
     ctx.globalAlpha=1
   }
-  function path(k,index) {
-    const history=tracks.get(k)
-    if (!history) return
-    let j=history.findLastIndex(p=>p.i===index)
+  function path(k,index,wreck) {
+    const history=tracks.get(k), follow=k===selected||k===pair
+    if (!history || (!follow && wreck===1)) return
+    const logistics=$('supply').checked&&truck(k)
+    if (!follow && !logistics && !$('arrows').checked) return
+    let j=index-history[0].i
+    if (history[j]?.i!==index) j=history.findLastIndex(p=>p.i===index)
     if (j<0) return
-    const end=history[j], follow=k===selected||k===pair, logistics=$('supply').checked&&truck(k)
+    const end=history[j]
+    const loss=wreck===1?histories.get(k)?.at(-1):null
+    if (loss?.drift) {
+      ctx.save();ctx.setLineDash([5,4]);ctx.lineWidth=3;ctx.strokeStyle='#f1c375'
+      ctx.beginPath();ctx.moveTo(pos(loss.x),pos(loss.y));ctx.lineTo(pos(loss.drift.x),pos(loss.drift.y));ctx.stroke()
+      ctx.restore()
+    }
     let from=end
     ctx.beginPath();ctx.moveTo(pos(end.x),pos(end.y))
     while (j>0) {
       const p=history[j-1], next=history[j]
       if (next.i!==p.i+1 || next.m-p.m>2 || end.m-p.m>90) break
       if (end.m-p.m<=20) from=p
-      if (follow||logistics) ctx.lineTo(pos(p.x),pos(p.y))
+      if (loss && next.m>loss.m) ctx.moveTo(pos(p.x),pos(p.y))
+      else if (follow||logistics) ctx.lineTo(pos(p.x),pos(p.y))
       else if (end.m-p.m>20) break
       j--
     }
     if (follow||logistics) {
       ctx.strokeStyle=follow?'white':'#f1c375';ctx.lineWidth=follow?3:2;ctx.stroke()
     }
-    if ($('arrows').checked && labels[k][0]===1) {
+    if (wreck!==1 && $('arrows').checked && labels[k][0]===1) {
       const dx=(end.x-from.x)*scale, dy=(end.y-from.y)*scale, len=Math.hypot(dx,dy)
       if (len<12) return
       ctx.save();ctx.translate(pos(end.x),pos(end.y));ctx.rotate(Math.atan2(dy,dx))
@@ -143,11 +244,14 @@ async function openReplay() {
       ctx.moveTo(-15,-5);ctx.lineTo(-7,0);ctx.lineTo(-15,5);ctx.stroke();ctx.restore()
     }
   }
-  function symbol([k,x,y]) {
+  function symbol([k,x,y,,wreck]) {
     const [kind,side,name]=labels[k], a=pos(x), b=pos(y)
     ctx.fillStyle=colors[side];ctx.strokeStyle='#09151d';ctx.lineWidth=1.5
     if (kind===0) {ctx.beginPath();ctx.arc(a,b,3,0,2*Math.PI);ctx.fill();return}
-    if (kind===1) {
+    if (wreck===1) {
+      ctx.strokeStyle=colors[side];ctx.lineWidth=2
+      ctx.beginPath();ctx.moveTo(a-4,b-4);ctx.lineTo(a+4,b+4);ctx.moveTo(a+4,b-4);ctx.lineTo(a-4,b+4);ctx.stroke()
+    } else if (kind===1) {
       ctx.beginPath();ctx.moveTo(a,b-8);ctx.lineTo(a+7,b);ctx.lineTo(a,b+8);ctx.lineTo(a-7,b);ctx.closePath();ctx.fill();ctx.stroke()
     } else {
       ctx.strokeStyle=colors[side];ctx.lineWidth=2;ctx.strokeRect(a-8,b-8,16,16)
@@ -187,6 +291,10 @@ async function openReplay() {
     grid()
     const f=frames[current], next=frames[current+1]
     $('gap').hidden=!gap
+    $('vehicleReadout').hidden=true
+    const rows=histories.get(selected)
+    const change=rows && !gap?rows[indexAt(rows)]:null
+    highlight(change && change.m===f.m?change:null)
     $('track').replaceChildren(new Option('选择载具或关联步兵 · 也可点图',''))
     if (gap) {
       annotations()
@@ -196,15 +304,25 @@ async function openReplay() {
     const counts=[[0,0,0,0],[0,0,0,0]]
     if ($('heat').checked) heat(current)
     const options=new Map()
-    for (const [k,x,y] of f.units) {
+    let focus=''
+    for (const [k,x,y,hp,wreck] of f.units) {
       const [kind,side,name,stable]=labels[k]
-      counts[side][kind]++; if(name==='基地') counts[side][3]++
+      if (wreck!==1) counts[side][kind]++
+      if (name==='基地') counts[side][3]++
       if (!visible(k)) continue
       if (stable && (kind===1 || k===selected || links.has(k))) {
-        const text=`${model(k)} · ${Math.round(x)}, ${Math.round(y)}`+(links.has(k)?' · 已关联':'')
+        const state=kind===1?` · ${wreck===1?'已毁 · ':''}血量 ${hp??'未知'}`:''
+        const text=`${model(k)}${state} · ${Math.round(x)}, ${Math.round(y)}`
         options.set(k,new Option(text,k))
+        if (k===selected) {
+          focus=text
+          if (kind===1) {
+            $('vehicleReadout').hidden=false
+            $('vehicleReadout').textContent=model(k)+state+(change?.drift?` · 金虚线：毁后最远位移 ${change.drift.distance.toFixed(1)} 米`:'')
+          }
+        }
       }
-      if (kind===1 || k===selected) path(k,current)
+      if (kind===1 || k===selected) path(k,current,wreck)
     }
     for (const u of f.units) if (visible(u[0])) symbol(u)
     for (const u of f.units) if ((u[0]===selected||u[0]===pair)&&visible(u[0])) {
@@ -216,8 +334,13 @@ async function openReplay() {
       if (!options.has(selected)) $('track').add(new Option(model(selected)+' · 未观测',selected))
       $('track').value=selected
     }
-    $('focus').textContent=selected==null?'点选单位查看坐标和首次采样时间。':`跟踪 ${model(selected)} · 首见 ${clock(firstSeen.get(selected))}`+(options.has(selected)?'':' · 本帧未观测')
-    $('counts').innerHTML=counts.map((c,s)=>`<div class="${s?'red':'blue'}">${teams[s]}　`+['步兵','载具','建筑','其中基地'].map((label,i)=>label+' '+(f.missing&(1<<Math.min(i,2))?'—':c[i])).join('　')+'</div>').join('')
+    $('focus').textContent=selected==null?'点选单位查看坐标和首次采样时间。':`跟踪 ${focus||model(selected)+' · 本帧未观测'} · 首见 ${clock(firstSeen.get(selected))}`
+    $('counts').replaceChildren(...counts.map((c,s)=>{
+      const line=document.createElement('div')
+      line.className=s?'red':'blue'
+      line.textContent=teams[s]+'　'+['步兵','载具','建筑','其中基地'].map((label,i)=>label+' '+(f.missing&(1<<Math.min(i,2))?'—':c[i])).join('　')
+      return line
+    }))
     $('observation').textContent=`采样 ${clock(f.m)} · 格宽约 ${Math.round(game.half/4)} 米`+(f.missing?' · 部分字段缺失':'')
   }
   function indexAt(rows) {
@@ -258,7 +381,7 @@ async function openReplay() {
   $('jump').querySelector('button').onclick=jump
   $('stamp').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();jump()}}
   for (const id of ['heat','arrows','supply','beliefs']) $(id).onchange=render
-  $('side').onchange=()=>choose(null)
+  $('side').onchange=()=>{ choose(null); filterHealth() }
   $('clear').onclick=()=>choose(null)
   $('track').onfocus=stop
   $('track').onchange=e=>choose(e.target.value===''?null:Number(e.target.value))

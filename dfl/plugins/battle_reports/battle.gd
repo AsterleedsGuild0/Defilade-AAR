@@ -30,6 +30,7 @@ var _unit_epoch := 0
 var _tail := 0
 var _journal_ready := false
 var _probe
+var _flight
 var _anchor_at = null
 var _anchors = null
 var _events := 0
@@ -50,6 +51,9 @@ func begin(path: String, game: Node, state: Dictionary, names: bool, sink: Calla
 		var script = load(get_script().resource_path.get_base_dir().path_join("veterans.gd"))
 		if script != null and script.can_instantiate():
 			_probe = script.new()
+		var recorder = load(get_script().resource_path.get_base_dir().path_join("flight.gd"))
+		if recorder != null and recorder.can_instantiate():
+			_flight = recorder.new()
 	_arena = game.get("arena").get_instance_id()
 	_names = names
 	_clock(game)
@@ -281,10 +285,12 @@ func _scan(units, vehicle: bool) -> void:
 			if replay < 0 and u.has_meta("replay_id"):
 				replay = _number(u.get_meta("replay_id"))
 		var anchor: bool = _anchors != null and replay < 0 and not dead
+		# net_cid is an observation, not a replay ID or proof of ownership.
+		var cid := _number(u.get("net_cid")) if vehicle and _file != null else -1
 		var position = null
-		if changed or (_file != null and (new_epoch or replay != prior.replay)):
+		if changed or (_file != null and (new_epoch or replay != prior.replay or cid != prior.cid)):
 			prior.merge({"team":team, "force":force_id, "owner":owner, "kind":kind, "record":rid,
-				"crew":crew, "epoch":_unit_epoch, "replay":replay}, true)
+				"crew":crew, "epoch":_unit_epoch, "replay":replay, "cid":cid}, true)
 			var row := _actor(prior)
 			row.event = "unit"
 			row.dead = dead
@@ -302,6 +308,8 @@ func _scan(units, vehicle: bool) -> void:
 				extra.epoch = _unit_epoch
 			if replay >= 0 and observed < 0:
 				extra.replay_id = replay
+			if cid >= 0:
+				extra.net_cid = cid
 			if changed:
 				_emit(row, extra if not extra.is_empty() else null)
 			else:
@@ -311,6 +319,20 @@ func _scan(units, vehicle: bool) -> void:
 				position = _position(u)
 			if not position.is_empty():
 				_anchors.append([prior.unit, position])
+		if vehicle and _file != null and not prior.dead:
+			if _flight != null:
+				_flight.sample(u, prior, hp, dead, _sim, _poll_id, _units, _local)
+			var tracked = u.get("tracks_dead")
+			if not dead and tracked is bool:
+				if prior.has("tracked") and prior.tracked != tracked:
+					_local({"event":"track_change", "unit":prior.unit, "disabled":tracked})
+				prior.tracked = tracked
+		elif vehicle and prior.has("moving_wreck"):
+			var wreck: Dictionary = prior.moving_wreck
+			prior.erase("moving_wreck")
+			if _sim != null and _sim > wreck.sim and _sim - wreck.sim <= WRECK_GRACE_S and u is Node3D and u.is_inside_tree():
+				var p: Vector3 = u.global_position
+				wreck.after = Vector2(p.x, p.z)
 		if vehicle and not prior.dead and dead:
 			_loss(u, prior)
 		elif not vehicle and ((dead and not prior.dead) or prior.downed != down):
@@ -323,7 +345,12 @@ func _loss(v, info: Dictionary) -> void:
 	_losses += 1
 	var row := {"event":"vehicle_loss", "unit":info.unit, "victim":_actor(info), "xz":_position(v)}
 	if not row.xz.is_empty() and info.team >= 0 and info.kind >= 0:
-		_wrecks.append({"victim":row.victim, "xz":row.xz, "poll":_poll_id, "at":_now, "sim":_sim, "claims":0})
+		var wreck := {"victim":row.victim, "xz":row.xz, "poll":_poll_id, "at":_now, "sim":_sim, "claims":0, "near":0}
+		if info.has("air_pos") and _sim != null and _sim > info.air_time and _sim - info.air_time <= WRECK_GRACE_S:
+			wreck.prev = info.air_pos
+			wreck.start = info.air_time
+			info.moving_wreck = wreck
+		_wrecks.append(wreck)
 	var by = v.get("hit_by")
 	if is_instance_valid(by):
 		# Observed only. A last hit can be stale or friendly.
@@ -391,6 +418,21 @@ func _expire_wrecks() -> void:
 			_wrecks.remove_at(i)
 
 
+# Only consecutive polls of the same helicopter bracket an estimate. A wreck
+# may drift for one more poll; keep the exact initial loss coordinates intact.
+func _on_path(wreck: Dictionary, row: Dictionary) -> bool:
+	if not wreck.has("prev") or not row.has("native_time") or row.native_time < wreck.start:
+		return false
+	var point := Vector2(wreck.xz[0], wreck.xz[1])
+	if row.native_time <= wreck.sim:
+		point = wreck.prev.lerp(point, inverse_lerp(wreck.start, wreck.sim, row.native_time))
+	elif wreck.has("after") and row.native_time <= _sim:
+		point = point.lerp(wreck.after, inverse_lerp(wreck.sim, _sim, row.native_time))
+	else:
+		return false
+	return point.distance_squared_to(Vector2(row.xz[0], row.xz[1])) <= 1.0
+
+
 # Count every edge in the batch, including the edges of ambiguous entries.
 # A match is safe only if the native row AND wreck each have one candidate.
 func _claim_wreck(row: Dictionary) -> void:
@@ -398,15 +440,23 @@ func _claim_wreck(row: Dictionary) -> void:
 		return
 	var candidate = null
 	var matches := 0
+	var moving = null
+	var nearby := 0
 	for wreck in _wrecks:
 		if wreck.victim.team != row.victim_team or wreck.victim.kind != row.victim_kind:
 			continue
 		# Observations are rounded to the nearest tenth of a metre.
 		if absf(wreck.xz[0] - row.xz[0]) > 0.051 or absf(wreck.xz[1] - row.xz[1]) > 0.051:
+			if _on_path(wreck, row):
+				wreck.near += 1
+				nearby += 1
+				moving = wreck
 			continue
 		wreck.claims += 1
 		matches += 1
 		candidate = wreck
+	if matches == 0 and nearby == 1:
+		row._moving = moving
 	if matches != 1:
 		return
 	if candidate.poll != _poll_id:
@@ -514,6 +564,13 @@ func _aar(entries: Array, records, initial: bool) -> void:
 		if row.event == "native_event":
 			_local(row, extra)
 			continue
+		# Only expose unique motion candidates in the local evidence log.
+		# They must never pass as confirmed victims to the ledger or wire.
+		if row.has("_moving"):
+			var moving: Dictionary = row._moving
+			row.erase("_moving")
+			if extra != null and moving.near == 1 and moving.claims == 0:
+				extra.motion_candidate = moving.victim.unit
 		if extra != null and row.has("xz") and (extra.values[4] == null or extra.values[5] == null):
 			extra.xz = null
 		_attribute(row, row.event == "aar_hull", initial)
@@ -551,6 +608,8 @@ func _sample(game: Node, final: bool) -> void:
 			_anchors = []
 		_scan(game.get("soldiers"), false)
 		_scan(game.get("vehicles"), true)
+		if _flight != null:
+			_flight.prune(_poll_id)
 		if _anchors != null:
 			if not _anchors.is_empty():
 				_local({"event":"anchors", "positions":_anchors})

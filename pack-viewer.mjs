@@ -37,7 +37,7 @@ function picker() {
       save.href=preview.src=url
       save.hidden=preview.hidden=false
       status.textContent=[
-        report ? (report.complete?'已记录结算。':'未见结算，只显示已采集事件。') : '仅原版快照，不推断玩家归属。',
+        report?.observation ? '本机观测，非房主战绩。' : report ? (report.complete?'已记录结算。':'未见结算，只显示已采集事件。') : '仅原版快照，不推断玩家归属。',
         game ? (game.mindFrames ? `将领决策 ${game.diary.length} 条。` : '未见 AI 思维快照，可追加同局房主 rec_*_battle_*.jsonl。') : '',
         report ? '分享前请确认玩家昵称。' : ''
       ].join('')
@@ -90,11 +90,12 @@ select,input,button{max-width:100%;font:inherit}select{padding:7px;margin-right:
 <p id="files"></p><select hidden aria-label="选择回放场次"></select><a hidden download>保存单场战报</a><output aria-live="polite"></output>
 <details open><summary>到哪里找文件？</summary><p>原版「保存战报」在桌面，自动保存位于桌面的 Defilade reports。一个 ZIP 可能有多场，可切换。</p>
 <p>游戏数据目录：<code>%APPDATA%\\Godot\\app_userdata\\Defilade</code>。在其中按需选择：</p>
-<p>· <code>battle_reports\\rounds</code>：房主或收到的联机战报。<br>· <code>battle_reports\\local</code>：同局 worker 和 window 一起选，查看军籍、换乘与本机昵称。不要再混入 rounds。<br>· <code>play_logs</code>：同局 <code>rec_*_battle_*.jsonl</code> 补充房主将领日记，可附同名时段的 play 日志判定胜负。若原版 ZIP 不含房主回放，追加后在上方选「房主进程」。</p></details>
+<p>· <code>battle_reports\\rounds</code>：房主或收到的联机战报。<br>· <code>battle_reports\\local</code>：只选 window 可看本机损失，不判击杀。与同局 worker 或 received 二选一配对时，窗口只补名册和开局时间。军籍和换乘需 worker。<br>· <code>play_logs</code>：同局 <code>rec_*.jsonl</code> 补充回放，可附同名时段的 play 日志判定胜负。若原版 ZIP 不含房主回放，追加后在上方选「房主进程」。</p></details>
 <details><summary>安装、同步与旧版采集</summary><p>先退出游戏。需要已安装的 DFL API 2（例如 Dynamic Teams 1.1.3 随附的版本）。将压缩包内的 dfl 文件夹合并到游戏根目录，确认存在 dfl/plugins/battle_reports/plugin.json。无需替换 DLL、修改 Dynamic Teams 或安装 DefiladeSE。退出游戏后，在 battle_reports 插件目录放入空文件 OFF 可停用；放入 LOCAL_ONLY 只采集本机，不同步。</p><p>房主开房后，有插件的成员会自动订阅。未安装者无需操作。房主文件名带 host，成员文件名带 received。战后等几秒再退房；未收到结算不能认作整局。没有收到同步文件时，请房主直接导出分享。昵称来自本机名册，不在战果通道传输；不确定归属的席位不会猜名字。</p><p>旧采集器：在 coop_diagnostics/battles 同时选中同一局的 worker 和 window 文件。仅可使用匹配的本机窗口补昵称，切勿跨局混用。</p></details></main>
 <iframe title="单场战报预览" sandbox="allow-scripts allow-downloads" hidden></iframe><script type="module">
 const assets=${JSON.stringify(replayAssets()).replaceAll('<','\\u003c')};
 ${embed('rounds.mjs','pairRounds')}
+${embed('incidents.mjs','incidentLog')}
 ${embed('ledger.mjs','summarizeBattle')}
 ${embed('report-page.mjs','renderReport')}
 ${embed('replay.mjs','reduceReplay,matches,summarize,bulletin')}

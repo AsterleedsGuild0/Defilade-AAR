@@ -33,7 +33,7 @@ jobs:
           unzip -q godot.zip
           mkdir project
           printf 'config_version=5\n[application]\nconfig/name="BattleReportsCI"\n' > project/project.godot
-          for test in veteran_cases wire_cases; do
+          for test in veteran_cases wire_cases flight_cases; do
             timeout 30s ./Godot_v4.5.1-stable_linux.x86_64 --headless --path project \
               --script "$GITHUB_WORKSPACE/tests/$test.gd" 2>&1 | tee "$test.log"
             if grep -E '^(SCRIPT ERROR|ERROR):' "$test.log"; then exit 1; fi

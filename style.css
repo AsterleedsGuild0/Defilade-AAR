@@ -4,9 +4,18 @@
 #beliefs{accent-color:var(--intel)}
 #comparison,#links{background:#0b1922;padding:9px 12px;border-left:3px solid var(--intel);margin:9px 0;font-size:14px;white-space:pre-line;overflow-wrap:anywhere}
 #links{border-left:3px solid var(--gold)}
-#entries{max-height:15rem;overflow-y:auto;scrollbar-color:#39505e #0b1922;border-block:1px solid var(--line)}
-#entries button{display:block;width:100%;text-align:left;background:transparent;padding:8px;font-size:14px;border:0;border-radius:0;font-variant-numeric:tabular-nums}
-#entries button:hover,#entries button:focus-visible{background:#192e39;outline-offset:-2px}
+#entries,#healthEvents{max-height:15rem;overflow-y:auto;scrollbar-color:#39505e #0b1922;border-block:1px solid var(--line)}
+#entries button,#healthEvents button{display:block;width:100%;text-align:left;background:transparent;padding:8px;font-size:14px;border:0;border-radius:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#entries button:hover,#entries button:focus-visible,#healthEvents button:hover,#healthEvents button:focus-visible{background:#192e39;outline-offset:-2px}
 #entries [aria-current]{color:var(--intel);background:#29283a}
 #intention{position:absolute;bottom:0;background:#101f29ed;color:var(--gold);padding:2px 8px;font-size:13px;pointer-events:none}
 #gap{top:8px}
+.board,aside>section,.map{min-width:0}
+#healthDetail{margin-top:10px;padding:10px;background:#0b1922;border-left:3px solid var(--gold);overflow-wrap:anywhere;font-size:14px}
+#healthHistory{display:flex;flex-wrap:wrap;gap:5px;max-height:9rem;overflow-y:auto;margin:6px 0}
+#healthDetail button{font-variant-numeric:tabular-nums;padding:5px 7px}
+#healthEvents:empty,#drift:empty{display:none}
+#healthEvents [data-kind=loss],#healthHistory [data-kind=loss]{color:var(--red)}
+#healthHistory [aria-current],#healthEvents [aria-current]{background:#41341f;color:var(--gold)}
+#vehicleReadout{position:absolute;top:0;max-width:100%;background:#101f29ed;color:var(--gold);padding:3px 8px;font-size:13px;pointer-events:none;overflow-wrap:anywhere}
+@media(max-width:950px){.layout,aside,.map{grid-template-columns:minmax(0,1fr)}.follow{gap:6px}.follow select{padding-inline:5px}#healthKind{flex:0 1 auto}#vehicleReadout{font-size:12px}.board,aside>section{padding:10px}.controls{row-gap:9px}header div{overflow-wrap:anywhere}}

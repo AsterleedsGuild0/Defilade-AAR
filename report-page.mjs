@@ -1,6 +1,8 @@
 // Only the ledger's display fields cross into HTML. Filter keys are local ordinals.
 export function renderReport(report) {
   const {players, units, events, coverage: c, duration, started, complete} = report
+  const observation = report.observation === true
+  const edition = observation ? '本机观测 · 非房主战绩' : '战地军报'
   const nonce = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
   const esc = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
   const two = n => String(n).padStart(2, '0')
@@ -8,6 +10,7 @@ export function renderReport(report) {
     const ms = Math.round(seconds * 1000)
     return two(Math.floor(ms / 60000)) + ':' + two(Math.floor(ms / 1000) % 60) + (precise ? '.' + String(ms % 1000).padStart(3, '0') : '')
   }
+  const period = (start, end) => `<time>${clock(start, true)}</time>${end > start ? ` – <time>${clock(end, true)}</time>` : ''}`
   const playerKey = a => `${a.team}/${a.force}`
   const unitKey = a => `${playerKey(a)}/${a.unit}`
   const playerIds = new Map(players.map((p, i) => [playerKey(p), i]))
@@ -45,7 +48,7 @@ export function renderReport(report) {
     }
   }
   const leaders = metric => units.filter(u => u.unit >= 0 && u[metric] > 0).sort((a, b) => b[metric] - a[metric] || a.unit - b.unit).slice(0, 3)
-  const shooters = leaders('downs'), hunters = leaders('hulls')
+  const shooters = observation ? [] : leaders('downs'), hunters = observation ? [] : leaders('hulls')
   function headline() {
     const pair = counterstrike()
     if (pair) {
@@ -94,7 +97,45 @@ export function renderReport(report) {
   function actor(a, missing) {
     return a ? follow(a, `${squad(a)} <span class="role">${label(a)}</span>`) : `<span class="muted">${missing}</span>`
   }
-  const verbs = {down: '击倒', hull: '击毁', death: '阵亡', recovered: '恢复', loss: '载具损失'}
+  const verbs = observation ? {death:'阵亡', recovered:'恢复', loss:'载具损失'} :
+    {down: '击倒', hull: '击毁', death: '阵亡', recovered: '恢复', loss: '载具损失'}
+  function highlights() {
+    const cards = report.highlights
+    if (observation || !cards?.length) return ''
+    const participant = a => follow(a, `${squad(a)} · ${label(a)}`)
+    function card({type, events:rows}) {
+      const first = rows[0], last = rows.at(-1), loss = type === 'loss'
+      const title = loss ? '多载具损失' : type === 'down' ? '集中击倒' : '连续击毁'
+      const count = loss ? '条' : type === 'down' ? '次' : '辆'
+      const unknown = loss ? rows.reduce((n,e) => n + !e.source, 0) : 0
+      function item(e) {
+        const source = !loss ? '' : e.source ? ` ← ${participant(e.source)}` : ' · 来源未知'
+        return `<li>${participant(e.victim)}${source}</li>`
+      }
+      return `<div class="burst"><h3>${title} <strong>${rows.length} ${count}</strong></h3>
+        <div>${period(first.time, last.time)}</div>
+        <p>${loss ? `${side(first.victim)}${unknown ? ` · ${unknown} 条来源未知` : ''}` : participant(first.source)}</p>
+        <ol>${rows.slice(0,4).map(item).join('')}</ol>
+        ${rows.length > 4 ? `<details><summary>另 ${rows.length - 4} 条</summary><ol>${rows.slice(4).map(item).join('')}</ol></details>` : ''}</div>`
+    }
+    return `<section class="stories"><h2>交战高光</h2>
+      <div class="bursts">${cards.map(card).join('')}</div>
+      <p class="note">每类取 ${esc(cards[0].seconds)} 秒内记录最多的一段。击倒和击毁分别按同一指挥官的同一单位统计，击倒不等于阵亡。载具损失按阵营合计，不能据此认定乘员阵亡。</p></section>`
+  }
+  function blackBox() {
+    if (!Array.isArray(report.incidents)) return ''
+    const rows = report.incidents.filter(r => r.history?.trim()).sort((a,b) => b.time - a.time)
+    if (!rows.length) return ''
+    function incident(r) {
+      return `<li><time>+${esc(Math.round(r.time * 1000) / 1000)} 秒</time><div>
+        <b>${observation ? '本机' : '房主'}编号 ${number(r)} · ${esc(r.kind || '未知载具')}</b>　${name(r)}${r.hits == null ? '' : ` · 受损记录 ${esc(r.hits)} 条`}
+        <p>损失轨迹：${esc(r.history)}</p><p>受击线索：${esc(r.hint || '未知')}</p></div></li>`
+    }
+    return `<section class="stories"><h2>本地黑匣子</h2>
+      <p class="note">从${observation ? '本机开始记录' : '开局'}算起，最新在前。编号仅在本份记录内有效。一次掉血可能包含多次命中。受击线索不是官方归因，不认定击杀，不计入战绩。</p>
+      <ol class="career-log">${rows.slice(0,4).map(incident).join('')}</ol>
+      ${rows.length > 4 ? `<details><summary>更早的 ${rows.length - 4} 条记录</summary><ol class="career-log">${rows.slice(4).map(incident).join('')}</ol></details>` : ''}</section>`
+  }
   function entry(e) {
     const missing = e.type === 'recovered' ? '不记救护者' : e.type === 'death' ? '未关联击倒' : '来源未知'
     const link = e.linked ? `<small>${e.type === 'death' ? '关联击倒' : '随后阵亡'}</small>` : ''
@@ -140,13 +181,29 @@ export function renderReport(report) {
       <strong>击倒 ${esc(downs)} 次　击毁 ${esc(hulls)} 辆　恢复 ${esc(recovered)} 次</strong>
     </div>`
   }
-  function careerEntry(e) {
+  const crewIndex = new Map()
+  const recordKey = (p, record) => `${p.epoch}:${p.team}:${record}`
+  function coRiders(p, crew) {
+    const names = []
+    for (const record of crew.records) {
+      if (record === p.record) continue
+      const {person, index} = crewIndex.get(recordKey(p, record))
+      const text = `${person.name ? recordLabel(person) + ' ' : ''}${identity(person)}`
+      names.push(`<button class="rider" data-career="${index}"><bdi>${text}</bdi></button>`)
+      if (names.length === 6) break
+    }
+    const rest = crew.records.length - 1 - names.length
+    return `<p><time>${clock(crew.time, true)}</time> 同乘：${names.join('、')}${rest ? `，另 ${rest} 人` : ''}</p>`
+  }
+  function careerEntry(e, p) {
     const {type, actor:a, other, otherRecord} = e
     const rowActor = a => follow(a, `${squad(a)} · 单位 ${label(a)}`)
     const target = other ? rowActor(other) + (otherRecord != null ? `（军籍 #${esc(otherRecord)}）` : '') : ''
     let text
     if (type === 'service') {
       text = `${e.category === 'vehicle' ? '乘员' : '步兵'}　${rowActor(e)}`
+      if (e.through > e.time) text += ` · 此段最后记录 <time>${clock(e.through, true)}</time>`
+      if (e.crews) text += e.crews.map(crew => coRiders(p, crew)).join('')
     } else if (type === 'profile') {
       text = [e.name && `姓名 ${name(e)}`, e.nickname && `外号「${esc(e.nickname)}」`, e.rank != null && rankLabel(e.rank)].filter(Boolean).join(' · ')
     } else if (type === 'loss') {
@@ -163,11 +220,14 @@ export function renderReport(report) {
     const rows = [...p.service.map(a => ({...a,type:'service'})), ...p.changes.map(c => ({...c,type:'profile'})), ...p.events]
     rows.sort((a,b) => a.time - b.time)
     return `<div class="career-card"${i ? ' hidden' : ''}>${biography(p)}
-      <ol class="career-log" aria-label="军籍履历">${rows.map(careerEntry).join('')}</ol></div>`
+      <ol class="career-log" aria-label="军籍履历">${rows.map(e => careerEntry(e,p)).join('')}</ol></div>`
   }
   function directory() {
     if (!report.careers?.length) return '<p>没有可辨认的军籍记录。仅凭单位编号不能认定是同一个兵；可尝试导入房主的本地原始战报。</p>'
     const list = report.careers.slice().sort((a,b) => b.hulls - a.hulls || b.downs - a.downs || b.service.length - a.service.length || a.record - b.record)
+    list.forEach((person,index) => {
+      if (person.service.some(a => a.crews)) crewIndex.set(recordKey(person, person.record), {person, index})
+    })
     const options = list.map((p,i) => `<option value="${i}" data-record="${esc(p.record)}">${bookLabel(p)} · ${p.name ? recordLabel(p) + ' ' : ''}${identity(p)} · 击倒 ${esc(p.downs)} / 击毁 ${esc(p.hulls)}</option>`)
     return `<div class="career-controls">
       <input id="career-search" type="search" aria-label="查军籍、姓名、外号、指挥官或兵种" placeholder="军籍号 / 姓名 / 外号 / 指挥官 / 兵种" autocomplete="off">
@@ -177,7 +237,7 @@ export function renderReport(report) {
     <div class="pager"><output id="career-count" aria-live="polite">共 ${list.length} 份军籍</output><button id="career-copy">复制小传</button></div>
     <p id="career-status" role="status"></p>
     <div id="career-cards">${list.map(careerCard).join('')}</div>
-    <p class="note">按本局同册、同阵营的军籍串联。时间是观测点，乘车不等于驾驶；车损不等于人亡。外号和军衔仅列实录。小传可能含玩家昵称，转发或截图前请确认。</p>`
+    <p class="note">按本局同册、同阵营的军籍串联。首末记录不表示一直在车内。${crewIndex.size ? '同乘只看同次观测，点同乘者可切换军籍。' : ''}乘车不等于驾驶；车损不等于人亡。外号和军衔仅列实录。小传可能含玩家昵称，转发或截图前请确认。</p>`
   }
   const playerOptions = players.map(p => playerId(p) === '' ? '' : `<option value="${playerId(p)}">${side(p)} · ${displayName(p)}</option>`)
   const unitOptions = units.filter(u => u.unit >= 0).sort((a, b) => a.unit - b.unit).map(u => `<option value="${unitId(u)}" data-p="${playerId(u)}">${number(u)} ${kind(u)} · ${side(u)} ${displayName(u)}</option>`)
@@ -185,11 +245,14 @@ export function renderReport(report) {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'">
-<title>${esc(started)} · Defilade 战地军报</title><style nonce="${nonce}">${reportStyle}</style></head>
-<body><main id="top"><header>
-  <div class="strip"><strong>DEFILADE　/　AFTER ACTION</strong><nav><a href="#score">战绩</a><a href="#careers">小兵的一生</a><a href="#timeline">交战记录 ↓</a></nav></div>
-  <div class="mast"><h1>战地军报</h1><div>开局　<time>${esc(started || '时间未知')}</time><br>记录至　<time>${clock(duration, true)}</time></div><strong class="stamp${complete ? '' : ' partial'}">${complete ? '记录结束' : '记录未完'}</strong></div>
+<title>${esc(started)} · Defilade ${edition}</title><style nonce="${nonce}">${reportStyle}</style></head>
+<body><main id="top"${observation ? ' class="observation"' : ''}><header>
+  <div class="strip"><strong>DEFILADE　/　AFTER ACTION</strong><nav>${observation ? '' : '<a href="#score">战绩</a><a href="#careers">小兵的一生</a>'}<a href="#timeline">交战记录 ↓</a></nav></div>
+  <div class="mast"><h1>${observation ? '本机观测' : edition}</h1><div>${observation ? '开始记录' : '开局'}　<time>${esc(started || '时间未知')}</time><br>记录至　<time>${clock(duration, true)}</time></div><strong class="stamp${complete && !observation ? '' : ' partial'}">${observation ? '非房主' : complete ? '记录结束' : '记录未完'}</strong></div>
 </header>
+${observation ? `<section class="observer"><h2>${edition}</h2>
+<p>时间从本机开始记录算起，非对局计时；只显示本机见到的损失、阵亡与恢复，不认定击杀或实际得分。</p>
+<strong>载具损失 ${esc(c.hull)} 条　阵亡 ${esc(c.death)} 条　恢复 ${esc(c.recovered)} 条</strong></section>` : `
 ${complete ? '' : '<p class="warning">未见完整的结束记录。以下只统计已收到的事件，后续战果和损失可能缺失。</p>'}
 <div class="spread front"><article>${headline()}</article>${rhythm()}</div>
 <div class="spread boards" id="score">
@@ -197,26 +260,28 @@ ${complete ? '' : '<p class="warning">未见完整的结束记录。以下只统
     <p class="note">后亡指击倒后能关联到阵亡的次数，已计入击倒。阵亡、损车和恢复都按己方统计；恢复不算救护战功。</p></section>
   <section><h2><small>02</small> 王牌单位</h2><div class="ranks">${column('击倒 · 次', shooters, 'downs')}${column('击毁 · 辆', hunters, 'hulls')}</div></section>
 </div>
-<p class="note">点指挥官或单位可追踪交锋。只有确认双方归属且阵营相对，才给出手方记战果。来源不明的损失仍列入记录。单位编号仅限本局。</p>
-<section id="careers"><h2><small>03</small> 一个小兵的一生</h2>${directory()}</section>
-<section id="timeline" tabindex="-1"><h2><small>04</small> 交战记录</h2>
+<p class="note">点指挥官或单位可追踪交锋。只有确认双方归属且阵营相对，才给出手方记战果。来源不明的损失仍列入记录。单位编号仅限本局。</p>`}
+${highlights()}${blackBox()}
+${observation ? '' : `<section id="careers"><h2><small>03</small> 一个小兵的一生</h2>${directory()}</section>`}
+<section id="timeline" tabindex="-1"><h2>${observation ? '本机观测记录' : '<small>04</small> 交战记录'}</h2>
+${observation ? '' : `
 <div class="coverage"><b>归属核对</b><span>击倒 ${ratio(c.downKnown, c.down)}</span><span>载具击毁 ${ratio(c.hullKnown, c.hull)}</span><span>阵亡关联击倒 ${ratio(c.linked, c.death)}</span><span>恢复 ${esc(c.recovered)} 次</span></div>
-<p class="note">以上为全场已确认数 / 记录数。时间从开局算起。阵亡行左侧是此前击倒该兵的单位，不代表补枪；载具损失若无击毁记录，不推定攻击者。</p>
+<p class="note">以上为全场已确认数 / 记录数。时间从开局算起。阵亡行左侧是此前击倒该兵的单位，不代表补枪；载具损失若无击毁记录，不推定攻击者。</p>`}
 <div id="filters">
   <select id="player" aria-label="指挥官"><option value="">全部指挥官</option>${playerOptions.join('')}</select>
   <select id="unit" aria-label="单位"><option value="">全部单位</option>${unitOptions.join('')}</select>
-  <select id="role" aria-label="追踪方向"><option value="">攻受双方</option><option value="source">只看出手</option><option value="victim">只看受击与恢复</option></select>
-  <select id="event" aria-label="事件类型"><option value="">全部事件</option>${Object.entries(verbs).map(([value, title]) => `<option value="${value}">${title}</option>`).join('')}<option value="linked">关联击倒与阵亡</option><option value="unknown">来源未知</option></select>
+  <select id="role" aria-label="追踪方向"${observation ? ' hidden' : ''}>${observation ? '' : '<option value="">攻受双方</option><option value="source">只看出手</option><option value="victim">只看受击与恢复</option>'}</select>
+  <select id="event" aria-label="事件类型"><option value="">全部事件</option>${Object.entries(verbs).map(([value, title]) => `<option value="${value}">${title}</option>`).join('')}${observation ? '' : '<option value="linked">关联击倒与阵亡</option><option value="unknown">来源未知</option>'}</select>
   <button id="clear">清除筛选</button>
 </div>
 <noscript>启用浏览器脚本后可筛选交战记录。</noscript>
 <div class="pager"><output id="count" aria-live="polite">共 ${events.length} 条</output><a href="#top">回到报头 ↑</a></div>
-<div class="log headings"><span>局内时间</span><span>出手方</span><span>事件</span><span>受击方</span></div>
+<div class="log headings"><span>${observation ? '记录时间' : '局内时间'}</span><span>出手方</span><span>事件</span><span>受击方</span></div>
 <ol id="entries">${events.map(entry).join('')}</ol>
 <p id="empty"${events.length ? ' hidden' : ''}>${events.length ? '没有匹配的交战记录，请更换或清除筛选。' : '未记录到交战事件。'}</p>
 <div class="pager" id="pages" hidden><button id="prev">← 上一页</button><button id="next">下一页 →</button></div>
 </section>
-<footer>DEFILADE　/　战地军报　·　记录结束不代表胜负。<a href="#top">回到报头 ↑</a></footer>
+<footer>DEFILADE　/　${edition}　·　记录结束不代表胜负。<a href="#top">回到报头 ↑</a></footer>
 </main><script nonce="${nonce}">(${followBattle.toString()})()<\/script></body></html>`
 }
 
@@ -246,6 +311,16 @@ function followBattle() {
       status.textContent = shown ? '' : '请换个关键词，或清空搜索框。'
     }
     choice.onchange = openCareer
+    get('career-cards').onclick = e => {
+      const rider = e.target.closest('.rider')
+      if (!rider) return
+      search.value = ''
+      choice.replaceChildren(...options)
+      choice.value = rider.dataset.career
+      openCareer()
+      choice.focus()
+      choice.scrollIntoView({block:'center'})
+    }
     prev.onclick = () => { choice.selectedIndex--; openCareer() }
     next.onclick = () => { choice.selectedIndex++; openCareer() }
     search.oninput = () => {
@@ -403,7 +478,21 @@ td:nth-child(3){color:var(--quiet)}
 .ace strong{font-size:22px}
 .ace:first-of-type strong{color:var(--red)}
 .ranks p{font-size:14px;padding-top:12px}
-#timeline,#careers{border-top:4px double;margin-top:24px;padding-top:20px;outline:0}
+#timeline,#careers,.stories{border-top:4px double;margin-top:24px;padding-top:20px;outline:0}
+.observer{background:#efeada;padding:18px;border-left:6px solid var(--red);margin-top:20px}
+.observer h2{color:var(--red)}
+.observer strong{display:block;margin-top:10px}
+.observation .log>:nth-child(2){display:none}
+.bursts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:18px}
+.burst{font-size:14px;break-inside:avoid}
+.burst h3{font-size:16px;color:var(--ink);display:flex;justify-content:space-between;margin-bottom:7px}
+.burst strong,.burst time{color:var(--red);font-weight:bold}
+.burst p{font-size:15px;font-weight:bold;padding:6px 0}
+.burst ol{list-style:none;padding:0}
+.burst li{border-top:1px solid var(--rule);padding:5px 0}
+.stories summary,.rider{cursor:pointer;color:var(--blue);text-decoration:underline;text-underline-offset:3px}
+@media(min-width:941px){.observation #filters{grid-template-columns:1.25fr 2fr 1.1fr auto}}
+@media(min-width:741px){.observation .log{grid-template-columns:96px 92px minmax(0,1fr)}}
 .career-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) auto auto;gap:8px}
 .career-controls input,.career-controls button{min-width:0;background:var(--paper);color:var(--ink);border:1px solid;font:inherit;padding:8px 12px;border-radius:0}
 .career-controls button:enabled:hover{background:#f1bd8b}
@@ -457,6 +546,8 @@ footer{border-top:2px solid;margin-top:18px;padding-top:14px}
   .log time{grid-area:1/1}.log b{grid-area:1/2;text-align:right!important}.log small{display:inline;margin-left:6px}
   .headings>:nth-child(odd){display:none}
   .log>div:last-child,.headings>:last-child{text-align:right}
+  .observation .log>div:last-child{grid-column:1/-1;text-align:left}
+  .observation .headings{display:none}
   .coverage{gap:5px 14px}
   .coverage b{width:100%}
   .ranks{gap:12px}

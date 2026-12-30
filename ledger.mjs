@@ -1,3 +1,5 @@
+import {incidentLog} from './incidents.mjs'
+
 // Indices follow the replay header's classes and hulls, not military record roles.
 const soldiers = [
   '步枪兵','机枪手','神射手','军医','支援兵','火箭筒手','无人机操作员','迫击炮一号手','迫击炮二号手',
@@ -88,7 +90,7 @@ function sameUnit(a, b) {
 // reconcile only the counts, never infer a kill or unit from timing.
 function hullEvidence(rows) {
   const claims = new Set(), contested = new Set(), overlap = new Set()
-  const refs = new Set(), groups = new Map()
+  const refs = new Set(), groups = new Map(), unresolved = []
   for (const r of rows) {
     if (r?.event === 'end') break
     if (r?.event !== 'aar_hull') continue
@@ -107,6 +109,7 @@ function hullEvidence(rows) {
     const group = `${team}:${kind}`
     if (!groups.has(group)) groups.set(group, {native:[], observed:[]})
     groups.get(group).native.push({row:r, time})
+    unresolved.push(r)
   }
   if (groups.size) {
     const seen = new Set()
@@ -134,7 +137,42 @@ function hullEvidence(rows) {
       }
     }
   }
-  return {claims, contested, overlap}
+  return {claims, contested, overlap, unresolved}
+}
+
+// Work only from the deduplicated, adjudicated timeline. A side can have a
+// cluster of losses even when neither the shooters nor the seats are known.
+function highlights(events, coverage) {
+  const seconds = 30
+  function peak(type, minimum, available) {
+    if (available < minimum) return
+    const groups = new Map()
+    let best, offset, count = 0, span
+    for (const e of events) {
+      if (e.untimed) continue
+      let key
+      if (type === 'loss') {
+        if ((e.type !== 'hull' && e.type !== 'loss') || e.victim.team < 0) continue
+        key = e.victim.team
+      } else {
+        if (e.type !== type || !e.source) continue
+        key = `${e.source.team}:${e.source.force}:${e.source.unit}`
+      }
+      if (!groups.has(key)) groups.set(key, {rows:[], left:0})
+      const group = groups.get(key), rows = group.rows
+      rows.push(e)
+      while (e.time - rows[group.left].time > seconds) group.left++
+      const size = rows.length - group.left, elapsed = e.time - rows[group.left].time
+      if (size < minimum || size < count || (size === count && elapsed >= span)) continue
+      best = rows
+      offset = group.left
+      count = size
+      span = elapsed
+    }
+    if (best) return {type, seconds, events:best.slice(offset, offset + count)}
+  }
+  return [peak('down', 3, coverage.downKnown), peak('hull', 2, coverage.hullKnown),
+    peak('loss', 2, coverage.hull)].filter(Boolean)
 }
 
 // A military record follows a person, not a body, vehicle, or force. Keep
@@ -167,9 +205,10 @@ function serviceBook(rows, start, actor) {
     const last = p.service.at(-1)
     if (!last || !sameUnit(last, a) || last.kind !== a.kind || last.name !== a.name || last.category !== category) {
       p.service.push({...a, time, category})
-    } else if (time < last.time) {
+    } else {
       // A native entry can precede the poll that first saw its actor.
-      last.time = time
+      if (category === 'vehicle') last.through = Math.max(last.through ?? last.time, time)
+      last.time = Math.min(last.time, time)
     }
     return p
   }
@@ -178,15 +217,26 @@ function serviceBook(rows, start, actor) {
   // establishes a transition or a unique occupant for that observation.
   const poll = new Map()
   let sampled
-  function snapshot(epoch, record, a, category, time) {
+  function snapshot(epoch, record, a, category, time, crew) {
     const key = `${epoch}:${a.team}:${record}`
     if (poll.has(key)) {
       const prior = poll.get(key)
       if (!prior || !sameUnit(prior.a, a) || prior.category !== category || prior.a.kind !== a.kind) poll.set(key, null)
-    } else poll.set(key, {epoch, record, a, category, time})
+    } else poll.set(key, {epoch, record, a, category, time, crew})
   }
   function flush() {
-    for (const s of poll.values()) if (s) serve(s.epoch, s.record, s.a, s.category, s.time)
+    // Only members of one explicit, live vehicle snapshot can be co-riders.
+    // Wait for the whole poll so duplicate or contested records cannot join.
+    for (const s of poll.values()) if (s?.crew) s.crew.records.push(s.record)
+    for (const s of poll.values()) {
+      if (!s) continue
+      const p = serve(s.epoch, s.record, s.a, s.category, s.time)
+      if (s.crew?.records.length > 1) {
+        const visit = p.service.at(-1)
+        visit.crews ??= []
+        visit.crews.push(s.crew)
+      }
+    }
     poll.clear()
   }
   function observe(r) {
@@ -214,7 +264,8 @@ function serviceBook(rows, start, actor) {
     sampled = r.sim_time
     snapshots.set(body(epoch, a), r)
     if (vehicle) {
-      for (const record of r.crew_records) if (id(record) >= 0) snapshot(epoch, record, a, r.category, time)
+      const crew = r.crew_records.length > 1 ? {time, records:[]} : null
+      for (const record of r.crew_records) if (id(record) >= 0) snapshot(epoch, record, a, r.category, time, crew)
     } else snapshot(epoch, r.record, a, r.category, time)
   }
 
@@ -316,13 +367,16 @@ function serviceBook(rows, start, actor) {
 export function summarizeBattle(rows, rosterRows = []) {
   const begin = rows.find(r => r?.event === 'begin')
   const start = Number.isFinite(begin?.sim_time) ? begin.sim_time : 0
+  const observation = begin?.role === 'client'
+  if (observation) rows = rows.filter(r => r?.event !== 'aar_hull' && r?.event !== 'aar_down')
   const names = namesBySeat(rows, rosterRows, begin?.sides)
   const players = new Map(), units = new Map(), events = []
   const coverage = {down:0, downKnown:0, hull:0, hullKnown:0, death:0, linked:0, recovered:0}
   const seen = new Set(), wrecks = new Set(), activeDown = new Map()
   let duration = 0, complete = false
 
-  const {claims, contested, overlap} = hullEvidence(rows)
+  const evidence = hullEvidence(rows)
+  const {claims, contested, overlap} = evidence
 
   function actor(raw, row, vehicle) {
     if (!raw && !row) return null
@@ -361,7 +415,8 @@ export function summarizeBattle(rows, rosterRows = []) {
     if (key && seen.has(key)) continue
     if (key) seen.add(key)
     const observed = Number.isFinite(r.sim_time) ? r.sim_time - start : 0
-    const time = Math.max(0, native && Number.isFinite(r.native_time) ? r.native_time - start : observed)
+    const nativeClock = native && Number.isFinite(r.native_time)
+    const time = Math.max(0, nativeClock ? r.native_time - start : observed)
     duration = Math.max(duration, observed, time)
     if (r.event === 'end') {
       complete = r.reason === 'ended'
@@ -377,6 +432,9 @@ export function summarizeBattle(rows, rosterRows = []) {
       wrecks.add(unit)
     }
     const event = {time, type:'', source:null, victim, linked:false}
+    // Missing clocks and journal backfills must not form a burst at 00:00.
+    const at = nativeClock ? r.native_time : r.sim_time
+    if (!Number.isFinite(at) || at < start || (!nativeClock && r.attribution === 'preexisting')) event.untimed = true
     events.push(event)
     if (native) {
       event.type = hull ? 'hull' : 'down'
@@ -423,5 +481,7 @@ export function summarizeBattle(rows, rosterRows = []) {
   }
   events.sort((a,b) => a.time - b.time)
   return {started:typeof begin?.started === 'string' ? begin.started : '', duration, complete,
-    players:[...players.values()], units:[...units.values()], events, coverage, careers:book.finish()}
+    players:[...players.values()], units:[...units.values()], events, coverage, careers:book.finish(),
+    observation, incidents:incidentLog(rows, start, actor, evidence),
+    highlights:observation ? [] : highlights(events, coverage)}
 }

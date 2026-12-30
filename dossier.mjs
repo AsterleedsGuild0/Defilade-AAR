@@ -33,7 +33,7 @@ export async function loadEditions(files) {
       for (const entry of await readNativeZip(f)) accept(entry,true)
     } else accept({name:f.name,text:await f.text()},false)
   }
-  const [rows,roster]=captures.length ? pairRounds(captures) : [[],[]]
+  const [rows,roster,windowHead]=captures.length ? pairRounds(captures) : [[],[]]
   const report = rows.length ? summarizeBattle(rows,roster) : null
   if (!replays.length && !report) throw new Error('请选择战报或回放，不能单独导入运行日志。')
   const options=[]
@@ -42,8 +42,14 @@ export async function loadEditions(files) {
     const started=h.started.replace(' ','T')
     if (report) {
       const delta=Date.parse(started)-Date.parse(report.started)
-      const sameTime=Number.isFinite(delta) && Math.abs(delta)<=45000
-      const sameMode=typeof rows[0].campaign!=='boolean' || h.mode===(rows[0].campaign?'CAMPAIGN':'RTS')
+      // A local replay starts with the window, not necessarily the remote
+      // worker. Never relax the worker's clock check on wall time alone.
+      const localClock=report.observation ? report.started : windowHead?.started
+      const sameWindow=!worker && !!localClock && Math.abs(Date.parse(started)-Date.parse(localClock))<=2000
+      const sameTime=report.observation ? sameWindow : !worker && windowHead ?
+        sameWindow && Math.abs(delta)<=(report.complete ? 180000 : 45000) : Math.abs(delta)<=45000
+      const campaign=rows[0].campaign ?? windowHead?.campaign
+      const sameMode=typeof campaign!=='boolean' || h.mode===(campaign?'CAMPAIGN':'RTS')
       if (!sameTime || !sameMode) {
         if (archive) continue
         throw new Error('回放与房主开局时间或模式不一致，已拒绝合并。')
@@ -57,15 +63,15 @@ export async function loadEditions(files) {
   if (replays.length && !options.length) throw new Error('压缩包中没有与本场采集匹配的回放。')
   options.sort((a,b)=>Number(b.worker)-Number(a.worker) || b.started.localeCompare(a.started))
   const editions=options.map(({started,worker})=>`${started.replace('T',' ')} · ${worker?'房主进程':'原版回放'}`)
-  if (!options.length) editions.push('联机军报')
+  if (!options.length) editions.push(report.observation?'本机观测':'联机军报')
   return {editions,report,open(index=0) {
     if (!options.length) return {report}
     const option=options[index]
     if (!option) throw new Error('请选择要复盘的场次。')
-    const evidence=report && trackEvidence(rows,report.players)
+    const evidence=report && !report.observation ? trackEvidence(rows,report.players) : null
     const game=reduceReplay(option.text,option.rounds,evidence?.onSample)
     if (!game) throw new Error('回放中没有有效的战场采样。')
-    if (report?.complete && Math.abs((game.duration??game.frames.at(-1).m)-rows.at(-1).sim_time)>15) throw new Error('回放和房主结算时间不符，请检查场次或单独导入。')
+    if (report?.complete && !report.observation && Math.abs((game.duration??game.frames.at(-1).m)-report.duration)>15) throw new Error('回放和房主结算时间不符，请检查场次或单独导入。')
     game.links=evidence?.links()??[]
     game.embedded=true
     game.summary=summarize(game)
@@ -89,10 +95,11 @@ export async function renderEdition({report,game},assets) {
   const replay=`${head}<style>${assets.style}</style><body>${assets.viewer}<script type="application/octet-stream" id="data">${await encodeGame(game)}</script><script>${assets.script}</script></body></html>`
   if (!report) return replay
   const attr=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;')
+  const title=report.observation?'本机观测':'战绩与军籍'
   return `${head}<style>
 body{margin:0;background:#151f28;color:#fff5df;font:14px system-ui;overflow:hidden}nav{display:flex;align-items:center;gap:12px;padding:0 14px;height:48px}strong{letter-spacing:.1em}span{margin-left:auto;color:#b6c9cd;font-size:12px}button{font:inherit;cursor:pointer;background:none;color:#fff;border:1px solid transparent;padding:6px 10px;border-radius:5px}button[aria-pressed=true]{color:#1b2027;background:#f4c669;font-weight:700}iframe{position:absolute;top:48px;left:0;width:100%;height:calc(100% - 48px);border:none}iframe[aria-hidden=true]{visibility:hidden}@media(max-width:650px){nav{gap:4px;padding:0 6px}strong{display:none}button{padding:6px}span{font-size:11px}}
-</style><nav><strong>DEFILADE</strong><button aria-pressed="true">战绩与军籍</button><button aria-pressed="false">沙盘与将领</button><span>轨迹关联 ${game.links.length} · 决策 ${game.diary.length}</span></nav>
-<iframe title="战绩与军籍" sandbox="allow-scripts" srcdoc="${attr(renderReport(report))}"></iframe>
+</style><nav><strong>DEFILADE</strong><button aria-pressed="true">${title}</button><button aria-pressed="false">沙盘与将领</button><span>轨迹关联 ${game.links.length} · 决策 ${game.diary.length}</span></nav>
+<iframe title="${title}" sandbox="allow-scripts" srcdoc="${attr(renderReport(report))}"></iframe>
 <iframe title="沙盘与将领" sandbox="allow-scripts allow-downloads" aria-hidden="true" srcdoc="${attr(replay)}"></iframe>
 <script>const buttons=document.querySelectorAll('button'),framesList=document.querySelectorAll('iframe');buttons.forEach((btn,i)=>btn.onclick=()=>buttons.forEach((b,j)=>{b.setAttribute('aria-pressed',i===j);framesList[j].setAttribute('aria-hidden',i!==j)}))</script></html>`
 }

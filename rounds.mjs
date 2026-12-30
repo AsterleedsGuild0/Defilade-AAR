@@ -13,8 +13,9 @@ export function parseRound(text) {
     if (!row || typeof row.event !== 'string' || !Number.isFinite(row.sim_time)) throw new Error(`第 ${i+1} 行不是战报事件。`)
     if (row.event === 'begin' && rows.length) throw new Error('文件包含多场战斗，请按局导入。')
     if (rows.at(-1)?.event === 'end') throw new Error('结算后仍有记录，请检查是否混入其他对局。')
-    if (['begin','roster','occupancy','aar_down','aar_hull','soldier_death','soldier_recovered','vehicle_loss','end'].includes(row.event) ||
-        (rows[0]?.role==='host' && ['unit','anchors','veteran','book','native_event'].includes(row.event))) rows.push(row)
+    if (['begin','roster','occupancy','soldier_death','soldier_recovered','vehicle_loss','end',
+        'vehicle_hit','flight_recorder','track_change'].includes(row.event) ||
+        (rows[0]?.role==='host' && ['aar_down','aar_hull','unit','anchors','veteran','book','native_event'].includes(row.event))) rows.push(row)
   }
   if (rows[0]?.event !== 'begin' || rows[0].schema !== 2 || !['host','client'].includes(rows[0].role)) throw new Error('请选择联机战报 JSONL，而非原版回放或运行日志。')
   return rows
@@ -23,7 +24,10 @@ export function parseRound(text) {
 export function pairRounds(texts) {
   const rounds = texts.map(parseRound)
   const host = rounds.find(r => r[0].role === 'host')
-  if (!host) throw new Error('只有客户端观测，没有房主战果。请选择 rounds 目录的同步文件或房主原始记录。')
+  if (!host) {
+    if (rounds.length === 1 && rounds[0].some(r => ['soldier_death','soldier_recovered','vehicle_loss'].includes(r.event))) return [rounds[0], []]
+    throw new Error('只有客户端观测，请选择一份有损失或恢复记录的窗口文件，或使用房主战报。')
+  }
   if (rounds.length === 1) return [host, []]
   const win = rounds.find(r => r[0].role === 'client')
   if (rounds.length !== 2 || !win) throw new Error('一次只导入一局。旧版数据可同时选择房主和本机窗口两个文件。')
@@ -32,5 +36,8 @@ export function pairRounds(texts) {
   // Legacy logs have no common UUID. Only allow an explicitly selected pair
   // with compatible layouts and start times. Never guess from newest files.
   if (!Number.isFinite(dt) || Math.abs(dt) > 180000 || !layout(host) || layout(host) !== layout(win)) throw new Error('窗口与主机开局时间或编制不一致，已拒绝合并。')
-  return [host, win.filter(r => r.event === 'roster')]
+  if (typeof host[0].campaign === 'boolean' && typeof win[0].campaign === 'boolean' && host[0].campaign !== win[0].campaign) {
+    throw new Error('窗口与主机游戏模式不一致，已拒绝合并。')
+  }
+  return [host, win.filter(r => r.event === 'roster'), win[0]]
 }

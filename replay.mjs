@@ -106,15 +106,39 @@ function readDiary(head,minds,samples,frames,labels) {
     if (samples.get(m)?.t===t && team!=null) {
       while (frames[index].m<m) index++
       const f=frames[index], counts=[0,0,0]
-      for (const [key] of f.units) {
+      for (const [key,,,,wreck] of f.units) {
         const [kind,side,name]=labels[key]
-        if (side!==team && (kind!==2 || name==='基地')) counts[kind]++
+        if (wreck!==1 && side!==team && (kind!==2 || name==='基地')) counts[kind]++
       }
       note.actual=counts.map((n,k)=>f.missing&(1<<k)?null:n)
     }
     diary.push(note)
   }
   return {diary,points,extent}
+}
+
+// HP and the wreck flag are independent: even a wreck can report positive HP.
+// Keep the first observation and changes only; a missing reading resets the baseline.
+function recordHealth(history,track,index,m,key,x,y,hp,wreck) {
+  if (track.wreck===1) {
+    const loss=track.loss
+    if (loss && (!loss.drift || x!==track.x || y!==track.y)) {
+      const distance=Math.hypot(x-loss.x,y-loss.y)
+      if (!loss.drift || distance>loss.drift.distance) loss.drift={m,x,y,distance}
+      track.x=x; track.y=y
+    }
+  } else if (hp!==track.hp || wreck!==track.wreck) {
+    let kind='sample'
+    if (wreck===1 && track.wreck===0) kind='loss'
+    else if (wreck!==1 && hp!=null && track.hp!=null && hp!==track.hp) kind=hp<track.hp?'damage':'rise'
+    const change={key,m,kind,from:track.hp,to:hp,wreck}
+    if (kind==='loss') {
+      change.x=x; change.y=y
+      track.loss=change
+    }
+    history.push(change)
+  }
+  track.index=index; track.hp=hp; track.wreck=wreck
 }
 
 export function reduceReplay(source, rounds, onSample) {
@@ -146,7 +170,7 @@ export function reduceReplay(source, rounds, onSample) {
     if (!prev || prev.t<=row.t) samples.set(row.m,row)
   }
   if (!samples.size) return null
-  const labels=[], ids=new Map(), frames=[], gaps=[]
+  const labels=[], ids=new Map(), frames=[], gaps=[], health=[], vehicles=new Map()
   let extent=0
   for (const [m,row] of [...samples].sort(([a],[b])=>a-b)) {
     const last=frames.at(-1)
@@ -161,17 +185,29 @@ export function reduceReplay(source, rounds, onSample) {
         const model=head.hulls?.[type]
         const name=kind===0?'步兵':kind===1?(hulls.has(model)?model:'未知载具'):
           type===-1?'基地':buildings.get(head.sheds?.[type])??'其他建筑'
-        const identity=finite(id)?`${kind}/${side}/${id}/${kind===1?name:''}`:null
+        const vehicle=kind===1
+        const valid=vehicle?Number.isSafeInteger(id) && id>=0 && Number.isSafeInteger(type) && type>=0:finite(id)
+        const identity=valid?`${kind}/${side}/${id}/${vehicle?type:''}`:null
         if (identity && seen.has(identity)) continue
         if (identity) seen.add(identity)
-        if (!identity) missing|=1<<kind
-        if (!ids.has(identity)) {
-          if (identity) ids.set(identity,labels.length)
+        else missing|=1<<kind
+        const hp=vehicle && finite(v[5]) && v[5]>=0 && v[5]<=100?v[5]:null
+        const wreck=vehicle && (v[6]===0 || v[6]===1)?v[6]:null
+        // A reused native number must not inherit another hull's history or owner.
+        let track=vehicle?vehicles.get(identity):null
+        let localKey=vehicle?track?.key:ids.get(identity)
+        if (localKey==null || (track && (track.index!==frames.length-1 || m-last.m>2 ||
+            (track.wreck===1 && wreck!==1) || (track.wreck==null && track.hp===0 && hp>0)))) {
+          localKey=labels.length
           labels.push([kind,side,name,!!identity])
+          if (identity && vehicle) {
+            track={key:localKey,hp:null,wreck:null}
+            vehicles.set(identity,track)
+          } else if (identity) ids.set(identity,localKey)
         }
         // Dense, local array offsets only; no original identifiers in the archive.
-        const localKey=ids.get(identity)??labels.length-1
-        units.push([localKey,x,y])
+        units.push(hp==null && wreck==null?[localKey,x,y]:[localKey,x,y,hp,wreck])
+        if (track) recordHealth(health,track,frames.length,m,localKey,x,y,hp,wreck)
         if (identity && kind<2) onSample?.(m,localKey,kind,v)
         extent=Math.max(extent,Math.abs(x),Math.abs(y))
       }
@@ -183,7 +219,7 @@ export function reduceReplay(source, rounds, onSample) {
   return {started:head.started, mode:['CAMPAIGN','RTS'].includes(head.mode)?head.mode:'未知模式',
     start:match?.t, end:end?.t, result:end?.result??'未见结算', duration:end?.duration,
     half:Math.max(1,extent,observations.extent,finite(head.half)?head.half:0), repeats,skipped,partial,gaps,labels,frames,
-    mindFrames:minds.size,diary:observations.diary,points:observations.points}
+    health,mindFrames:minds.size,diary:observations.diary,points:observations.points}
 }
 
 export function summarize(game) {
@@ -192,9 +228,9 @@ export function summarize(game) {
   for (const [index,f] of frames.entries()) {
     const helicopters=[]
     let vehicles=0,bases=0
-    for (const [key,x,y] of f.units) {
+    for (const [key,x,y,,wreck] of f.units) {
       const [kind,side,name,stable]=labels[key]
-      if (side!==0) continue
+      if (side!==0 || wreck===1) continue
       if (name==='基地') bases++
       if (kind!==1) continue
       vehicles++
@@ -232,7 +268,7 @@ export function bulletin(g) {
   return ['战后军报 ｜ '+g.started+' · '+g.mode,
     g.result+(g.duration!=null?' · 用时 '+clock(g.duration):' · 时长未知'),
     `末次采样 ${clock(g.frames.at(-1).m)}，蓝方基地 ${bases==null?'未知':bases+' 座'}。`,
-    peak?`蓝方载具同帧峰值 ${peak.n} 辆 / 架，首次出现在 ${clock(peak.m)}。`:'蓝方载具峰值未知。','',
+    peak?`蓝方载具同帧峰值 ${peak.n} 辆 / 架（不含标记已毁的载具），首次出现在 ${clock(peak.m)}。`:'蓝方载具峰值未知。','',
     ...stories.map(s=>`${clock(s.m)} 【${s.title}】${s.text}`),'',
     `局内秒去重 ${g.repeats} 次，间隔超过 2 秒 ${g.gaps.length} 处，字段不全 ${g.partial} 帧，跳过异常记录 ${g.skipped} 条。`,
     '仅据采样位置，轨迹不跨缺帧或超过 2 秒的间隔。距离为平面估算，不代表开火、击杀、交付或个人战绩。'].join('\n')

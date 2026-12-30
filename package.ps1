@@ -26,7 +26,7 @@ try {
 
     # Only these paths are public. Never walk the plugin directory or a player's archive.
     $files = [ordered]@{'INSTALL.md' = "$PSScriptRoot/INSTALL.md"; $viewer = "$stage/$viewer"}
-    foreach ($file in 'plugin.json','main.gd','capture.gd','battle.gd','veterans.gd','wire.gd','events.gd','channel.gd') {
+    foreach ($file in 'plugin.json','main.gd','capture.gd','battle.gd','flight.gd','veterans.gd','wire.gd','events.gd','channel.gd') {
         $files["$plugin/$file"] = "$PSScriptRoot/$plugin/$file"
     }
     $timestamp = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)

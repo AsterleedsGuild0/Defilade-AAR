@@ -93,6 +93,28 @@ test('unresolved hulls overlapping wreck observations do not multiply casualties
   }
 })
 
+test('helicopter clues need a unique pairing, survive delayed motion evidence and never grant credit', () => {
+  const victim = {...truck,kind:15}
+  const loss = {event:'vehicle_loss',unit:87,victim,sim_time:71.5,elapsed_ms:1700}
+  const claim = {...down,event:'aar_hull',victim:undefined,victim_kind:15,elapsed_ms:1700}
+  const hit = {event:'vehicle_hit',unit:87,sim_time:71.4,hp_before:80,hp_after:0,hint:shooter}
+  const flight = {event:'flight_recorder',unit:87,sim_time:71.5,samples:[[70,0,20,0,80],[71.5,30,0,40,0]]}
+  const report = summarizeBattle([begin,roster,flight,loss,{...hit,sim_time:loss.sim_time},claim])
+  assert.match(report.incidents[0].hint,/同次采样候选：松.*最近命中线索：松/)
+  assert.match(report.incidents[0].history,/1\.5 秒 · 水平位移 50 米 · 高度变化 -20 米.*80 → 0/)
+  assert.equal(report.coverage.hullKnown,0)
+  assert.equal(report.events[0].source,null)
+  assert.equal(summarizeBattle([begin,loss,{...claim,elapsed_ms:1910}]).incidents[0].hint,'无额外来源线索')
+  assert.match(summarizeBattle([begin,loss,claim,claim]).incidents[0].hint,/同次采样候选/)
+  const delayed = summarizeBattle([begin,loss,{...claim,sim_time:72,motion_candidate:87}])
+  assert.match(delayed.incidents[0].hint,/轨迹候选/)
+  assert.equal(delayed.coverage.hullKnown,0)
+  for (const extra of [{...claim,index:2,attribution:'unknown'}, {...loss,unit:88,victim:{...victim,unit:88}}]) {
+    const ambiguous = summarizeBattle([begin,{...hit,sim_time:70},loss,claim,extra])
+    assert.ok(ambiguous.incidents.every(i=>i.hint==='无额外来源线索'))
+  }
+})
+
 test('a wreck claimed twice has no confirmed attacker; retransmission is not a second claim', () => {
   const loss = {event:'vehicle_loss', unit:87, victim:truck, sim_time:71.5}
   const hull = {...down,event:'aar_hull',victim:truck,victim_kind:2}

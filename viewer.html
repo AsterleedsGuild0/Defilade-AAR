@@ -2,15 +2,33 @@
 <main class="layout">
 <section class="board">
   <nav><label><input type="checkbox" id="heat">兵力热图</label><label><input type="checkbox" id="arrows" checked>推进方向</label><label><input type="checkbox" id="supply">后勤路径</label><select id="side" aria-label="阵营"><option value="all">双方</option><option value="0">蓝方</option><option value="1">红方</option></select></nav>
-  <div class="map"><canvas id="field" width="900" height="900" aria-label="平面战术沙盘"></canvas><output id="gap" hidden></output><output id="intention" hidden></output></div>
-  <div class="legend"><span class="blue">● 蓝方</span><span class="red">● 红方</span>· 步兵　◆ 载具　□ 建筑　▣ 基地　<span class="gold">━ 卡车</span></div>
+  <div class="map"><canvas id="field" width="900" height="900" aria-label="平面战术沙盘"></canvas><output id="gap" hidden></output><output id="vehicleReadout" hidden></output><output id="intention" hidden></output></div>
+  <div class="legend"><span class="blue">● 蓝方</span><span class="red">● 红方</span>· 步兵　◆ 载具　× 残骸　□ 建筑　▣ 基地　<span class="gold">━ 卡车</span></div>
   <div class="rail"><canvas id="marks" width="1200" height="15"></canvas><input type="range" id="timeline" aria-label="局内秒" min="0" step="0.1"></div>
   <div class="controls"><button id="play" class="primary">播放</button><button id="prev" aria-label="上一帧">‹</button><button id="next" aria-label="下一帧">›</button><select aria-label="播放速度" id="speed"><option>1</option><option>4</option><option selected>12</option><option>30</option><option>60</option></select>× <output id="time"></output><div id="jump"><input aria-label="跳转分秒" id="stamp" placeholder="分:秒" pattern="[0-9]+:[0-5][0-9]" required><button type="button">跳转</button></div></div>
 </section>
 <aside>
-  <section><small>01　/　实时态势</small><h2 id="result"></h2><div id="counts"></div><p id="observation"></p><div class="follow"><select id="track" aria-label="跟踪单位"></select><button id="clear">取消跟踪</button></div><p id="focus"></p><p id="links" hidden></p></section>
+  <section><small>01　/　实时态势</small><h2 id="result"></h2><div id="counts"></div><p id="observation"></p><div class="follow"><select id="track" aria-label="跟踪单位"></select><button id="clear">取消跟踪</button></div><p id="focus"></p><p id="links" hidden></p>
+    <div id="healthDetail" hidden>
+      <strong id="historyTitle"></strong>
+      <div id="healthHistory" aria-label="跟踪载具血量记录"></div>
+      <p id="drift"></p>
+      <button id="beforeLoss">回到损失前 15 秒内</button>
+      <button id="afterLoss">定位毁后最远点</button>
+    </div>
+  </section>
+  <section id="health">
+    <small>02　/　载具血量与损失　·　点击回看</small>
+    <div class="follow">
+      <select id="vehicleModel" aria-label="载具型号"><option value="">全部型号</option></select>
+      <select id="healthKind" aria-label="血量事件"><option value="">全部变化</option><option value="damage">受损</option><option value="loss">损失</option><option value="rise">血量回升</option></select>
+    </div>
+    <p id="healthStatus"></p>
+    <div id="healthEvents" aria-label="载具血量变化与损失"></div>
+    <p>阵营跟随沙盘。回放 # 是本页轨迹号，与采集器 # 不通用。载具缺帧或间隔超过 2 秒后另起编号。只有连续采样从未毁变为已毁才记一次损失。初见残骸、血量归零或消失都不单独判损失。采样时间不是命中时间，不能据此判定击杀者。</p>
+  </section>
   <section id="diary">
-    <small>02　/　AI 将领日记　·　点击回看</small>
+    <small>03　/　AI 将领日记　·　点击回看</small>
     <p id="mindStatus"></p>
     <div id="decisions" hidden>
       <label><input type="checkbox" id="beliefs">叠加 AI 认知位置（紫色虚圈）</label>
@@ -19,7 +37,7 @@
       <p>时间向下取整显示，跳转保留小数。紫色刻线标记意图变化首帧，金色准星标记目标。AI 认知可能过时，不代表实际兵力或行动结果。缺项记为 —。</p>
     </div>
   </section>
-  <section><small>03　/　蓝方故事　·　点击回看</small><div id="stories"></div></section>
-  <details open><summary>04　/　战绩与采样依据</summary><p id="proof"></p><p id="limits"></p><div id="gaps"></div></details>
+  <section><small>04　/　蓝方故事　·　点击回看</small><div id="stories"></div></section>
+  <details open><summary>05　/　战绩与采样依据</summary><p id="proof"></p><p id="limits"></p><div id="gaps"></div></details>
   <details><summary>中文军报预览</summary><pre id="report"></pre></details>
 </aside></main>

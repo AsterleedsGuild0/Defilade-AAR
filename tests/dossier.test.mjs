@@ -58,6 +58,24 @@ test('同图两局只给同一局的采集加轨迹；ZIP 单独导入仍能打�
   assert.throws(()=>mismatch.open(),/结算时间/)
 })
 
+test('窗口单独配沙盘不套用房主时钟或授予击杀；同时选房主只补名册与开局时间',async()=>{
+  const client={...begin,role:'client',started:head.started.replace(' ','T'),sim_time:730}
+  const loss={event:'vehicle_loss',sim_time:739,unit:170,victim:actor}
+  const local=file('window.jsonl',client,{...wreck,sim_time:739},loss,{event:'end',reason:'ended',sim_time:1209})
+  const {report,game}=(await loadEditions([local,rec])).open()
+  assert.ok(report.observation)
+  assert.deepEqual(report.events.map(e=>[e.type,e.time,e.source]),[['loss',9,null]])
+  assert.deepEqual(game.links,[])
+  const late=file('received.jsonl',{...begin,started:'2026-12-29T02:49:33'},wreck,{event:'end',reason:'ended',sim_time:457})
+  await assert.rejects(loadEditions([late,rec]),/拒绝合并/)
+  await assert.rejects(loadEditions([late,local,file('rec_03_1.jsonl',{...head,started:'2026-12-29 02:49:35'},frame)]),/拒绝合并/)
+  await assert.rejects(loadEditions([late,file('campaign.jsonl',{...client,campaign:true},loss)]),/拒绝合并/)
+  const merged=(await loadEditions([late,local,rec])).open()
+  assert.equal(merged.report.observation,false)
+  assert.deepEqual(merged.report.events.map(e=>[e.type,e.time]),[['hull',456.3]])
+  await assert.rejects(loadEditions([local,file('rec_03_1.jsonl',{...head,started:'2026-12-29 02:51:02'},frame)]),/拒绝合并/)
+})
+
 test('重叠残骸、同一条轨迹有多个认领者、直接编号与空间证据冲突都不标注',()=>{
   const other={...wreck,victim:{...actor,unit:88}}
   for(const [rows,dual] of [[[wreck],true],[[wreck,other],false],[[wreck,{...actor,event:'unit',sim_time:5,replay_id:170}],false]]) {

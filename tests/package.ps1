@@ -31,7 +31,7 @@ try {
     if ([Text.Encoding]::ASCII.GetString($manifest) -cne ($sums -join '')) { throw 'SHA256SUMS.txt 内容或格式错误。' }
 
     $expected = @('INSTALL.md', $viewer)
-    foreach ($file in 'plugin.json','main.gd','capture.gd','battle.gd','veterans.gd','wire.gd','events.gd','channel.gd') {
+    foreach ($file in 'plugin.json','main.gd','capture.gd','battle.gd','flight.gd','veterans.gd','wire.gd','events.gd','channel.gd') {
         $expected += "$plugin/$file"
     }
     $zip = [IO.Compression.ZipFile]::OpenRead("$out/$archive")

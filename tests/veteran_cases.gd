@@ -46,6 +46,8 @@ class Body:
 	var downed := false
 	var replay_id
 	var net_id := 351
+	var net_cid
+	var tracks_dead := false
 
 var _failed := false
 var _collector
@@ -71,6 +73,7 @@ func _run() -> void:
 		return
 	_journal()
 	_delayed_journal()
+	_motion()
 	_reset()
 	_idle(load(dir.path_join("veterans.gd")))
 	if not _failed:
@@ -221,6 +224,50 @@ func _delayed_journal() -> void:
 	_check(_of(_sink, "book").size() == 1 and _of(_sink, "book")[0].initial_size == 1, "AAR initialization was lost")
 	_check(_of(rows, "aar_down")[0].attribution == "preexisting", "Credited history to a new body")
 	game.free()
+
+
+func _motion() -> void:
+	for mode in ["unique", "crowded", "twice", "off_path", "late", "drift", "gap"]:
+		var game := MatchState.new()
+		var book := Book.new()
+		for i in (2 if mode == "crowded" else 1):
+			var target := Body.new()
+			target.team = 1
+			target.kind = 15
+			target.heli = Crew.new()
+			game.add_child(target)
+			game.vehicles.append(target)
+		var battle = _start(game, book)
+		game.sim_time = 0.1
+		game.vehicles[0].net_cid = 44
+		game.vehicles[0].tracks_dead = true
+		if mode == "gap":
+			game.vehicles[0].heli = null
+		battle.poll(game)
+		game.sim_time = 0.35
+		for u in game.vehicles:
+			u.position.x = 6
+			u.hp = 0
+		if mode == "drift":
+			battle.poll(game)
+			game.sim_time = 0.6
+			game.vehicles[0].position.x = 12
+			book.aar.append([2, 0.475, 15, 1, 9, 0, -1, -1])
+		else:
+			book.aar.append([2, 0.225 if mode != "late" else 0.05, 15, 1, 3, 4 if mode == "off_path" else 0, -1, -1])
+		if mode == "twice":
+			book.aar.append(book.aar[0].duplicate())
+		battle.poll(game)
+		battle.finish(game, "ended")
+		var rows := _read_rows()
+		_check(_of(rows, "unit").back().get("net_cid") == 44, "Late local network observation was lost")
+		_check(_of(rows, "track_change").size() == 1, "Missing change or repeated track observation")
+		_check(_of(rows, "aar_hull").size() == book.aar.size(), "Lost a moving wreck claim")
+		for r in _of(rows, "aar_hull"):
+			_check(not r.has("victim") and (r.get("motion_candidate") == 1) == (mode in ["unique", "drift"]), "Incorrect motion evidence: " + mode)
+		for r in _sink:
+			_check(not r.has("net_cid") and not r.has("_moving") and not r.has("motion_candidate") and r.event != "track_change", "Leaked local-only evidence")
+		game.free()
 
 
 func _reset() -> void:
