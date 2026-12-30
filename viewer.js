@@ -82,8 +82,38 @@ async function openReplay() {
     }
     highlighted=row
   }
+  function showCloseCalls(name) {
+    const list=document.createDocumentFragment()
+    for (const call of game.closeCalls) {
+      const {key,m,then,finish,loss}=call
+      if (!visible(key) || (name && labels[key][2]!==name)) continue
+      const card=document.createElement('article')
+      const title=document.createElement('strong'), text=document.createElement('p')
+      title.textContent=model(key)
+      title.className=labels[key][1]?'red':'blue'
+      text.textContent=call.text
+      card.append(title,text)
+      function jumpTo(time,label) {
+        const btn=document.createElement('button')
+        btn.textContent=`${clock(time)} ${label}`
+        btn.dataset.key=key; btn.dataset.m=time
+        btn.onclick=()=>locate(time,key)
+        card.append(btn)
+      }
+      jumpTo(m,'看低谷')
+      jumpTo(then,call.distance==null?'看回升':'看位移')
+      if (loss!=null) jumpTo(loss,'看损失')
+      else if (finish!=null && finish!==then) jumpTo(finish,'看终场')
+      list.append(card)
+    }
+    const count=list.childElementCount
+    $('closeStatus').textContent=count?`按阵营和型号筛出 ${count} 段，血量越低越靠前。点击时间跟踪载具。`:
+      '当前阵营和型号下，没有证据充分的脱险片段。'
+    $('closeCalls').replaceChildren(list)
+  }
   function filterHealth() {
     const name=$('vehicleModel').value, kind=$('healthKind').value
+    showCloseCalls(name)
     const list=document.createDocumentFragment()
     const totals={damage:0,loss:0,rise:0}
     let hasHP=false,hasFlag=false

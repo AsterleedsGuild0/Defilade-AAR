@@ -99,6 +99,35 @@ export function renderReport(report) {
   }
   const verbs = observation ? {death:'阵亡', recovered:'恢复', loss:'载具损失'} :
     {down: '击倒', hull: '击毁', death: '阵亡', recovered: '恢复', loss: '载具损失'}
+  const stories = observation ? [] : report.stories || []
+  function fieldNotes() {
+    if (!stories.length) return ''
+    const titles = {life:'一个小兵的一生',rival:'宿敌',revenge:'复仇者',recovery:'医学奇迹',
+      comeback:'救他值不值',raid:'短时突袭',finale:'最后一分钟',oddity:'兼职选手',
+      opposition:'对手列传',crossing:'命运的交叉点'}
+    const options = Object.entries(titles).map(([type,title]) => {
+      const count = stories.filter(s => s.type === type).length
+      return count ? `<option value="${type}">${title} · ${count}</option>` : ''
+    })
+    function clue(e) {
+      const from = e.source ? `${actor(e.source)} ${e.type === 'death' ? '此前击倒' : verbs[e.type]} ` :
+        e.type === 'down' || e.type === 'hull' ? '来源未知 · ' : ''
+      const result = e.type === 'death' && e.source ? ' · 后阵亡' : e.source ? '' : ` · ${verbs[e.type]}`
+      return `<li><time>${clock(e.time,true)}</time> ${from}${actor(e.victim,'受击方未知')}${result}</li>`
+    }
+    function feature({type,title,body,focus,events:rows}, i) {
+      return `<article class="dispatch" data-column="${esc(type)}"${i >= 6 ? ' hidden' : ''}>
+        <small>${titles[type]}</small>
+        <div class="story-text"><h3>${esc(title)}</h3><p>${esc(body)}</p></div>
+        <div class="byline">${follow(focus,`追踪 ${number(focus)} · ${owner(focus)}`)}<button class="copy-story">复制故事</button></div>
+        <details><summary>关键记录 · ${rows.length} 条</summary><ol>${rows.map(clue).join('')}</ol></details>
+      </article>`
+    }
+    return `<section class="stories" id="field-notes"><div class="pager"><h2>战场小人物</h2>
+      <select id="columns" aria-label="战报栏目">${stories.length > 6 ? '<option value="lead">本期精选 · 6</option>' : ''}<option value="all">全部故事 · ${stories.length}</option>${options.join('')}</select></div>
+      <p class="note">从有时间的交战记录中选编，每栏最多六篇。击倒不等于阵亡，恢复不指认救援者。点击编号可追踪整段经历。</p>
+      <output id="story-status" aria-live="polite"></output><div class="bursts">${stories.map(feature).join('')}</div></section>`
+  }
   function highlights() {
     const cards = report.highlights
     if (observation || !cards?.length) return ''
@@ -247,7 +276,7 @@ export function renderReport(report) {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'">
 <title>${esc(started)} · Defilade ${edition}</title><style nonce="${nonce}">${reportStyle}</style></head>
 <body><main id="top"${observation ? ' class="observation"' : ''}><header>
-  <div class="strip"><strong>DEFILADE　/　AFTER ACTION</strong><nav>${observation ? '' : '<a href="#score">战绩</a><a href="#careers">小兵的一生</a>'}<a href="#timeline">交战记录 ↓</a></nav></div>
+  <div class="strip"><strong>DEFILADE　/　AFTER ACTION</strong><nav>${stories.length ? '<a href="#field-notes">故事</a>' : ''}${observation ? '' : '<a href="#score">战绩</a><a href="#careers">小兵的一生</a>'}<a href="#timeline">交战记录 ↓</a></nav></div>
   <div class="mast"><h1>${observation ? '本机观测' : edition}</h1><div>${observation ? '开始记录' : '开局'}　<time>${esc(started || '时间未知')}</time><br>记录至　<time>${clock(duration, true)}</time></div><strong class="stamp${complete && !observation ? '' : ' partial'}">${observation ? '非房主' : complete ? '记录结束' : '记录未完'}</strong></div>
 </header>
 ${observation ? `<section class="observer"><h2>${edition}</h2>
@@ -261,7 +290,7 @@ ${complete ? '' : '<p class="warning">未见完整的结束记录。以下只统
   <section><h2><small>02</small> 王牌单位</h2><div class="ranks">${column('击倒 · 次', shooters, 'downs')}${column('击毁 · 辆', hunters, 'hulls')}</div></section>
 </div>
 <p class="note">点指挥官或单位可追踪交锋。只有确认双方归属且阵营相对，才给出手方记战果。来源不明的损失仍列入记录。单位编号仅限本局。</p>`}
-${highlights()}${blackBox()}
+${fieldNotes()}${highlights()}${blackBox()}
 ${observation ? '' : `<section id="careers"><h2><small>03</small> 一个小兵的一生</h2>${directory()}</section>`}
 <section id="timeline" tabindex="-1"><h2>${observation ? '本机观测记录' : '<small>04</small> 交战记录'}</h2>
 ${observation ? '' : `
@@ -291,6 +320,34 @@ function followBattle() {
     for (const link of document.querySelectorAll('a[href^="#"]')) link.onclick = e => {
       e.preventDefault()
       get(link.getAttribute('href').slice(1))?.scrollIntoView()
+    }
+  }
+  async function copyText(text, status, label) {
+    try {
+      await navigator.clipboard.writeText(text.innerText)
+      if (!text.closest('[hidden]')) status.textContent = `${label}已复制，发送前请核对昵称。`
+    } catch {
+      // Sandboxed previews and local files may not have clipboard permission.
+      if (text.closest('[hidden]')) return
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      const selection = window.getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      status.textContent = `浏览器未允许自动复制。已选中${label}，请手动复制。`
+    }
+  }
+  const columns = get('columns')
+  if (columns) {
+    const cards = document.querySelectorAll('.dispatch'), status = get('story-status')
+    columns.onchange = () => {
+      cards.forEach((card,i) => {
+        card.hidden = columns.value === 'lead' ? i >= 6 : columns.value !== 'all' && columns.value !== card.dataset.column
+      })
+      status.textContent = ''
+    }
+    get('field-notes').onclick = e => {
+      if (e.target.matches('.copy-story')) copyText(e.target.closest('article').querySelector('.story-text'), status, '故事')
     }
   }
   const choice = get('career-select')
@@ -337,22 +394,7 @@ function followBattle() {
       choice.selectedIndex = matches.length ? 0 : -1
       openCareer()
     }
-    copy.onclick = async () => {
-      const bio = shown.querySelector('.career-bio')
-      try {
-        await navigator.clipboard.writeText(bio.innerText)
-        if (!bio.closest('[hidden]')) status.textContent = '小传已复制，发送前请核对昵称。'
-      } catch {
-        // Sandboxed previews and local files may not have clipboard permission.
-        if (bio.closest('[hidden]')) return
-        const range = document.createRange()
-        range.selectNodeContents(bio)
-        const selection = window.getSelection()
-        selection.removeAllRanges()
-        selection.addRange(range)
-        status.textContent = '浏览器未允许自动复制。已选中小传，请手动复制。'
-      }
-    }
+    copy.onclick = () => copyText(shown.querySelector('.career-bio'), status, '小传')
     openCareer()
   }
   const player = get('player'), unit = get('unit'), role = get('role'), type = get('event')
@@ -491,6 +533,19 @@ td:nth-child(3){color:var(--quiet)}
 .burst ol{list-style:none;padding:0}
 .burst li{border-top:1px solid var(--rule);padding:5px 0}
 .stories summary,.rider{cursor:pointer;color:var(--blue);text-decoration:underline;text-underline-offset:3px}
+#field-notes .pager{flex-wrap:wrap}
+#field-notes h2{margin:0}
+#columns{border:1px solid var(--ink);background:transparent;color:inherit;padding:6px 10px}
+#story-status{color:var(--red);font-size:14px}
+#field-notes .bursts{margin-top:16px;align-items:start}
+.dispatch{border-top:2px solid;padding:12px 0;break-inside:avoid}
+.dispatch h3{font:700 21px/1.4 var(--serif);margin:4px 0 8px}
+.dispatch .byline{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px;margin:12px 0;border-bottom:1px solid var(--rule);padding-bottom:8px}
+.dispatch .track{border:0;margin:0}
+.copy-story{font-size:14px;color:var(--blue);text-decoration:underline}
+.dispatch ol{list-style:none;padding:0;font-size:14px}
+.dispatch li{padding:7px 0;border-bottom:1px dotted var(--rule)}
+.dispatch li .track{color:var(--color,var(--ink));font-weight:400}
 @media(min-width:941px){.observation #filters{grid-template-columns:1.25fr 2fr 1.1fr auto}}
 @media(min-width:741px){.observation .log{grid-template-columns:96px 92px minmax(0,1fr)}}
 .career-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) auto auto;gap:8px}
@@ -558,7 +613,7 @@ footer{border-top:2px solid;margin-top:18px;padding-top:14px}
 }
 @media(max-width:420px){
   main{padding:10px 12px}.mast br{display:block}
-  .strip nav a:first-child{display:none}
+  .strip nav a[href="#score"]{display:none}
   th .side,.ace .side{display:block}
   .ace strong{font-size:18px}
   #filters{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -567,7 +622,9 @@ footer{border-top:2px solid;margin-top:18px;padding-top:14px}
 }
 @media print{
   body,main{background:white;box-shadow:none;padding:0}
-  nav,#filters,.career-controls,#career-status,.pager,footer a,article button{display:none}
+  nav,#filters,.career-controls,#career-status,.pager,footer a,article button,#columns,#story-status,.dispatch .byline{display:none}
+  #field-notes .pager{display:block}
+  .dispatch li .track{display:inline}
   figure{print-color-adjust:exact}
   .log,.ace,tr{break-inside:avoid}
 }

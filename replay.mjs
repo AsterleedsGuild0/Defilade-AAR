@@ -141,6 +141,59 @@ function recordHealth(history,track,index,m,key,x,y,hp,wreck) {
   track.index=index; track.hp=hp; track.wreck=wreck
 }
 
+// A low first reading is not a witnessed escape. Keep the deepest *proven*
+// dip per replay key; a later, unproven dip must not replace it.
+function recordCloseCall(calls,track,{m,t},end,x,y,hp,wreck) {
+  if (track.ambiguous) return
+  const live=track.confirmed
+  if (wreck!==0 || !(hp>0)) {
+    if (live && wreck===1 && (!end || (m<=end.duration && t<=end.t))) live.loss=m
+    track.dip=track.confirmed=null
+    return
+  }
+  // A log result alone says nothing about this hull. Require an intact
+  // reading in the result second, at or just after MATCH over on both clocks.
+  const finish=end && m>=end.duration && m<end.duration+1 && t>=end.t && t-end.t<=2
+  if (finish && live && live.finish==null) live.finish=m
+  if (end && (m>end.duration || t>end.t)) return
+
+  const dip=track.dip
+  if (hp<=20 && track.wreck===0 && (track.hp>20 || hp<(dip ?? live)?.hp)) {
+    track.dip={m,hp,from:track.hp,x,y}
+    return
+  }
+  if (!dip) return
+  let distance
+  if (hp-dip.hp<10) {
+    // One jump followed by a stationary marker is not sustained movement.
+    const moved=Math.hypot(x-dip.x,y-dip.y)
+    if (!dip.step && moved>=5) dip.step={m,x,y}
+    // Witness displacement in the late part too: a two-tick sprint followed
+    // by fifteen seconds parked at the destination does not qualify.
+    if (!dip.late && m-dip.m>=10) dip.late={x,y}
+    const step=dip.step
+    if (!step || m-dip.m<15 || m-step.m<10 || moved<15 || !finite(moved) ||
+        Math.hypot(x-step.x,y-step.y)<5 || Math.hypot(x-dip.late.x,y-dip.late.y)<5) return
+    distance=Math.round(moved)
+  }
+  track.dip=null
+  const key=track.key
+  if (calls.has(key) && calls.get(key).hp<=dip.hp) return
+  const call={key,m:dip.m,hp:dip.hp,from:dip.from,then:m,to:hp}
+  if (distance!=null) call.distance=distance
+  if (finish) call.finish=m
+  calls.set(key,call)
+  track.confirmed=call
+}
+
+function closeCallText({m,hp,from,then,to,distance,finish,loss}) {
+  const turn=distance==null?`${clock(then)}，血量又升到了 ${to}`:
+    `又过了 ${Math.floor(then-m)} 秒，到 ${clock(then)} 已离低谷位置约 ${distance} 米，血量 ${to}`
+  const outcome=loss!=null?`这次躲过了，${clock(loss)} 还是成了残骸。`:
+    finish!=null?`它活到了终场，${clock(finish)} 的采样仍显示未毁。`:'能确认它挺过了这一刻，不能断言它撑到了最后。'
+  return `${clock(m)}，血量从 ${from} 掉到 ${hp}。${turn}。${outcome}`
+}
+
 export function reduceReplay(source, rounds, onSample) {
   let head, match, skipped=0, repeats=0, partial=0
   const samples = new Map(), minds=new Map()
@@ -171,6 +224,7 @@ export function reduceReplay(source, rounds, onSample) {
   }
   if (!samples.size) return null
   const labels=[], ids=new Map(), frames=[], gaps=[], health=[], vehicles=new Map()
+  const calls=new Map(), end=match?.end
   let extent=0
   for (const [m,row] of [...samples].sort(([a],[b])=>a-b)) {
     const last=frames.at(-1)
@@ -188,11 +242,20 @@ export function reduceReplay(source, rounds, onSample) {
         const vehicle=kind===1
         const valid=vehicle?Number.isSafeInteger(id) && id>=0 && Number.isSafeInteger(type) && type>=0:finite(id)
         const identity=valid?`${kind}/${side}/${id}/${vehicle?type:''}`:null
-        if (identity && seen.has(identity)) continue
-        if (identity) seen.add(identity)
-        else missing|=1<<kind
         const hp=vehicle && finite(v[5]) && v[5]>=0 && v[5]<=100?v[5]:null
         const wreck=vehicle && (v[6]===0 || v[6]===1)?v[6]:null
+        if (identity && seen.has(identity)) {
+          if (vehicle) {
+            const prior=vehicles.get(identity)
+            if (prior.hp!==hp || prior.wreck!==wreck || prior.point[1]!==x || prior.point[2]!==y) {
+              prior.ambiguous=true
+              calls.delete(prior.key)
+            }
+          }
+          continue
+        }
+        if (identity) seen.add(identity)
+        else missing|=1<<kind
         // A reused native number must not inherit another hull's history or owner.
         let track=vehicle?vehicles.get(identity):null
         let localKey=vehicle?track?.key:ids.get(identity)
@@ -207,7 +270,11 @@ export function reduceReplay(source, rounds, onSample) {
         }
         // Dense, local array offsets only; no original identifiers in the archive.
         units.push(hp==null && wreck==null?[localKey,x,y]:[localKey,x,y,hp,wreck])
-        if (track) recordHealth(health,track,frames.length,m,localKey,x,y,hp,wreck)
+        if (track) {
+          track.point=units.at(-1)
+          recordCloseCall(calls,track,row,end,x,y,hp,wreck)
+          recordHealth(health,track,frames.length,m,localKey,x,y,hp,wreck)
+        }
         if (identity && kind<2) onSample?.(m,localKey,kind,v)
         extent=Math.max(extent,Math.abs(x),Math.abs(y))
       }
@@ -215,11 +282,13 @@ export function reduceReplay(source, rounds, onSample) {
     if (missing) partial++
     frames.push({m,units,missing})
   }
-  const end=match?.end, observations=readDiary(head,minds,samples,frames,labels)
+  const observations=readDiary(head,minds,samples,frames,labels)
+  const closeCalls=[...calls.values()].sort((a,b)=>a.hp-b.hp || a.m-b.m || a.key-b.key)
+  for (const call of closeCalls) call.text=closeCallText(call)
   return {started:head.started, mode:['CAMPAIGN','RTS'].includes(head.mode)?head.mode:'未知模式',
     start:match?.t, end:end?.t, result:end?.result??'未见结算', duration:end?.duration,
     half:Math.max(1,extent,observations.extent,finite(head.half)?head.half:0), repeats,skipped,partial,gaps,labels,frames,
-    health,mindFrames:minds.size,diary:observations.diary,points:observations.points}
+    health,closeCalls,mindFrames:minds.size,diary:observations.diary,points:observations.points}
 }
 
 export function summarize(game) {
@@ -270,6 +339,7 @@ export function bulletin(g) {
     `末次采样 ${clock(g.frames.at(-1).m)}，蓝方基地 ${bases==null?'未知':bases+' 座'}。`,
     peak?`蓝方载具同帧峰值 ${peak.n} 辆 / 架（不含标记已毁的载具），首次出现在 ${clock(peak.m)}。`:'蓝方载具峰值未知。','',
     ...stories.map(s=>`${clock(s.m)} 【${s.title}】${s.text}`),'',
+    ...(g.closeCalls??[]).map(c=>`【死神擦肩而过】${g.labels[c.key][1]?'红方':'蓝方'} ${g.labels[c.key][2]} · 回放 #${c.key+1}　${c.text}`),
     `局内秒去重 ${g.repeats} 次，间隔超过 2 秒 ${g.gaps.length} 处，字段不全 ${g.partial} 帧，跳过异常记录 ${g.skipped} 条。`,
     '仅据采样位置，轨迹不跨缺帧或超过 2 秒的间隔。距离为平面估算，不代表开火、击杀、交付或个人战绩。'].join('\n')
 }

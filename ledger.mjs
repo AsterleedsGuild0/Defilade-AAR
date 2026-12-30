@@ -1,4 +1,6 @@
 import {incidentLog} from './incidents.mjs'
+import {lifeStories} from './life-stories.mjs'
+import {frontStories} from './front-stories.mjs'
 
 // Indices follow the replay header's classes and hulls, not military record roles.
 const soldiers = [
@@ -11,6 +13,48 @@ const vehicles = [
   'UH-60 直升机','多用途车','TOS-1A 火箭炮','M1130 指挥车','BTR-80 装甲车','防雷车','防雷车',
   '四驱车','挖掘机','无人地面车','飞毛腿导弹车','T-72 坦克','喀秋莎火箭炮','T-90M 坦克','M1A2 坦克','KA-52 直升机'
 ]
+
+const vehicleKinds = new Set([...vehicles, '未知载具'])
+const storyHelpers = {
+  isVehicle: a => vehicleKinds.has(a.kind),
+  key: a => a?.team >= 0 && a.force >= 0 && a.unit >= 0 ? `${a.team}:${a.force}:${a.unit}` : '',
+  label: a => `${a.name} 的${a.kind} #${a.unit}`,
+  clock(t) {
+    // Match the millisecond precision of the evidence log at tick boundaries.
+    const seconds = Math.floor(Math.round(t * 1000) / 1000)
+    return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
+  }
+}
+
+// Let different protagonists and columns lead the edition. Within a column
+// prefer one entry per commander before filling spare slots by score.
+function storyDesk(report, endTime) {
+  if (report.observation) return []
+  const events = report.events.some(e => e.untimed) ? report.events.filter(e => !e.untimed) : report.events
+  const timed = {...report, events, complete:report.complete && endTime === report.duration}
+  const pool = lifeStories(timed, storyHelpers).concat(frontStories(timed, storyHelpers))
+  pool.sort((a,b) => b.score - a.score)
+  const columns = new Map(), leads = [], rest = [], featured = new Set()
+  for (const story of pool) {
+    const {type,focus} = story
+    if (!columns.has(type)) columns.set(type, {cast:new Set(), seats:new Set(), reserve:[]})
+    const column = columns.get(type), unit = storyHelpers.key(focus), player = seat(focus.team,focus.force)
+    if (column.seats.size >= 6 || column.cast.has(unit)) continue
+    column.cast.add(unit)
+    if (column.seats.has(player)) {
+      if (column.reserve.length < 5) column.reserve.push(story)
+      continue
+    }
+    column.seats.add(player)
+    if (!column.hasLead && !featured.has(unit)) {
+      column.hasLead = true
+      leads.push(story)
+      featured.add(unit)
+    } else rest.push(story)
+  }
+  for (const {seats,reserve} of columns.values()) rest.push(...reserve.slice(0,6 - seats.size))
+  return leads.concat(rest.sort((a,b) => b.score - a.score))
+}
 
 const id = n => Number.isInteger(n) && n >= 0 && n <= 2147483647 ? n : -1
 const seat = (team, force) => `${team}:${force}`
@@ -373,7 +417,7 @@ export function summarizeBattle(rows, rosterRows = []) {
   const players = new Map(), units = new Map(), events = []
   const coverage = {down:0, downKnown:0, hull:0, hullKnown:0, death:0, linked:0, recovered:0}
   const seen = new Set(), wrecks = new Set(), activeDown = new Map()
-  let duration = 0, complete = false
+  let duration = 0, complete = false, endTime
 
   const evidence = hullEvidence(rows)
   const {claims, contested, overlap} = evidence
@@ -420,6 +464,7 @@ export function summarizeBattle(rows, rosterRows = []) {
     duration = Math.max(duration, observed, time)
     if (r.event === 'end') {
       complete = r.reason === 'ended'
+      if (Number.isFinite(r.sim_time)) endTime = observed
       break
     }
 
@@ -480,8 +525,10 @@ export function summarizeBattle(rows, rosterRows = []) {
     if (hull) book.loss(r, event)
   }
   events.sort((a,b) => a.time - b.time)
-  return {started:typeof begin?.started === 'string' ? begin.started : '', duration, complete,
+  const report = {started:typeof begin?.started === 'string' ? begin.started : '', duration, complete,
     players:[...players.values()], units:[...units.values()], events, coverage, careers:book.finish(),
     observation, incidents:incidentLog(rows, start, actor, evidence),
     highlights:observation ? [] : highlights(events, coverage)}
+  report.stories = storyDesk(report, endTime)
+  return report
 }

@@ -15,6 +15,11 @@
 #healthHistory{display:flex;flex-wrap:wrap;gap:5px;max-height:9rem;overflow-y:auto;margin:6px 0}
 #healthDetail button{font-variant-numeric:tabular-nums;padding:5px 7px}
 #healthEvents:empty,#drift:empty{display:none}
+#closeTitle{margin-top:16px;color:var(--gold);font-size:18px}
+#closeCalls{max-height:24rem;overflow-y:auto;scrollbar-color:#39505e #0b1922}
+#closeCalls article{background:#0b1922;border-left:3px solid var(--gold);margin:6px 0;padding:10px 12px;overflow-wrap:anywhere}
+#closeCalls p{color:#d5e1e6}
+#closeCalls button{font-size:14px;font-variant-numeric:tabular-nums;min-height:42px;padding:6px 8px;margin:4px 5px 0 0}
 #healthEvents [data-kind=loss],#healthHistory [data-kind=loss]{color:var(--red)}
 #healthHistory [aria-current],#healthEvents [aria-current]{background:#41341f;color:var(--gold)}
 #vehicleReadout{position:absolute;top:0;max-width:100%;background:#101f29ed;color:var(--gold);padding:3px 8px;font-size:13px;pointer-events:none;overflow-wrap:anywhere}

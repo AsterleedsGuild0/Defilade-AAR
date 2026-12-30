@@ -26,6 +26,10 @@
     <p id="healthStatus"></p>
     <div id="healthEvents" aria-label="载具血量变化与损失"></div>
     <p>阵营跟随沙盘。回放 # 是本页轨迹号，与采集器 # 不通用。载具缺帧或间隔超过 2 秒后另起编号。只有连续采样从未毁变为已毁才记一次损失。初见残骸、血量归零或消失都不单独判损失。采样时间不是命中时间，不能据此判定击杀者。</p>
+    <h2 id="closeTitle">死神擦肩而过</h2>
+    <p id="closeStatus" aria-live="polite"></p>
+    <div id="closeCalls" aria-labelledby="closeTitle"></div>
+    <p>只看连续未毁、血量从 20 以上跌到 20 以内且始终大于零的片段。之后至少回升 10 点，或至少 15 秒内分段移动、净位移达 15 米。只有同一轨迹在结算时仍有未毁采样，才说活到终场。</p>
   </section>
   <section id="diary">
     <small>03　/　AI 将领日记　·　点击回看</small>

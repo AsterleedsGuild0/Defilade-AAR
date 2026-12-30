@@ -13,6 +13,24 @@ const hull = (index, time) => ({...down(index,time), event:'aar_hull', victim:ve
 const loss = (unit, sim_time) => ({event:'vehicle_loss', unit, sim_time, victim:vehicle(unit)})
 const text = html => html.replace(/<[^>]+>/g,'').replace(/\s+/g,' ')
 
+test('a returning soldier gets a traceable story, not a revenge claim across an undated recovery or client log', () => {
+  const first = down(0,110)
+  const back = {event:'soldier_recovered',sim_time:125,victim:first.victim}
+  const reply = {...down(1,130),source:first.victim,victim:source}
+  const rows = [begin,roster,first,back,reply]
+  const report = summarizeBattle(rows)
+  const story = report.stories.find(s => s.type === 'revenge')
+  assert.equal(story.focus.unit,first.victim.unit)
+  assert.deepEqual(story.events.map(e => report.events.indexOf(e)), [0,1,2])
+  const html = renderReport(report)
+  assert.match(html,/青&lt;山&gt;/)
+  assert.doesNotMatch(html,/<山>/)
+  for (const replacement of [{...back,sim_time:99},{...back,sim_time:undefined}]) {
+    assert.ok(!summarizeBattle([begin,first,replacement,reply]).stories.some(s => s.type === 'revenge'))
+  }
+  assert.deepEqual(summarizeBattle([{...begin,role:'client'},...rows.slice(1)]).stories,[])
+})
+
 test('the densest rolling burst follows the credited unit across clock boundaries, not other troops or linked deaths', () => {
   const first = down(1,129.75)
   const report = summarizeBattle([begin, roster, down(0,100.5), first, first, down(3,131), down(2,130),

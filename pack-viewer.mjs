@@ -96,6 +96,8 @@ select,input,button{max-width:100%;font:inherit}select{padding:7px;margin-right:
 const assets=${JSON.stringify(replayAssets()).replaceAll('<','\\u003c')};
 ${embed('rounds.mjs','pairRounds')}
 ${embed('incidents.mjs','incidentLog')}
+${embed('life-stories.mjs','lifeStories')}
+${embed('front-stories.mjs','frontStories')}
 ${embed('ledger.mjs','summarizeBattle')}
 ${embed('report-page.mjs','renderReport')}
 ${embed('replay.mjs','reduceReplay,matches,summarize,bulletin')}
