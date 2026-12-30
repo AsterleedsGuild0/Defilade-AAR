@@ -30,7 +30,7 @@ try {
     $manifest = [IO.File]::ReadAllBytes("$out/SHA256SUMS.txt")
     if ([Text.Encoding]::ASCII.GetString($manifest) -cne ($sums -join '')) { throw 'SHA256SUMS.txt 内容或格式错误。' }
 
-    $expected = @('INSTALL.md', $viewer)
+    $expected = @('INSTALL.md', 'LICENSE', $viewer)
     foreach ($file in 'plugin.json','main.gd','capture.gd','battle.gd','veterans.gd','wire.gd','events.gd','channel.gd') {
         $expected += "$plugin/$file"
     }
@@ -50,6 +50,7 @@ try {
 
     # Check the JavaScript as shipped, after embedding and escaping all modules.
     $html = [IO.File]::ReadAllText("$out/$viewer")
+    if (!$html.Contains([IO.File]::ReadAllText("$root/LICENSE"))) { throw '离线页面缺少许可。' }
     if ($html -cnotmatch '(?s)<script type="module">(.+?)</script>') { throw '离线页面缺少主脚本。' }
     $Matches[1] | node --input-type=module --check
     if ($LASTEXITCODE) { throw '离线页面脚本无法解析。' }

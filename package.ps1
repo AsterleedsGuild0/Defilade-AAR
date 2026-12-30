@@ -26,6 +26,7 @@ try {
 
     # Only these paths are public. Never walk the plugin directory or a player's archive.
     $files = [ordered]@{'INSTALL.md' = "$PSScriptRoot/INSTALL.md"; $viewer = "$stage/$viewer"}
+    $files['LICENSE'] = "$PSScriptRoot/LICENSE"
     foreach ($file in 'plugin.json','main.gd','capture.gd','battle.gd','veterans.gd','wire.gd','events.gd','channel.gd') {
         $files["$plugin/$file"] = "$PSScriptRoot/$plugin/$file"
     }
