@@ -56,6 +56,8 @@ class Hull:
 	var hp = null
 	var sim = null
 	var trail: Trail
+	var last_damage
+	var damage_time
 
 
 var _hulls := {}
@@ -107,6 +109,8 @@ func sample(v, info: Dictionary, hp, dead: bool, sim, poll: int, units: Dictiona
 		var row := {"event":"vehicle_hit", "unit":unit, "hp_before":hull.hp, "hp_after":hp}
 		if stamp > 0:
 			row.hit_by_ms = stamp
+		hull.last_damage = row
+		hull.damage_time = sim
 		# Never infer a clock offset. A stale, repeated or incomparable
 		# timestamp can be recorded, but cannot identify a source.
 		if stamp > hull.stamp and stamp >= hull.at and stamp <= at and at - stamp <= HIT_WINDOW_MS and info.since < poll:
@@ -124,7 +128,13 @@ func sample(v, info: Dictionary, hp, dead: bool, sim, poll: int, units: Dictiona
 				info.air_time = p[0]
 		hull.trail.observe(v, sim, hp)
 		if hull.trail.count > 0:
-			emit.call({"event":"flight_recorder", "unit":unit, "samples":hull.trail.samples()})
+			var samples := hull.trail.samples()
+			emit.call({"event":"flight_recorder", "unit":unit, "samples":samples})
+			var first: Array = samples[0]
+			var last: Array = samples.back()
+			if last[0] > first[0]:
+				info.telemetry = {"duration":last[0] - first[0],
+					"travel":Vector2(last[1] - first[1], last[3] - first[3]).length(), "climb":last[2] - first[2]}
 	elif not dead:
 		var heli = v.get("heli")
 		if typeof(heli) == TYPE_OBJECT and is_instance_valid(heli):
@@ -134,6 +144,8 @@ func sample(v, info: Dictionary, hp, dead: bool, sim, poll: int, units: Dictiona
 		else:
 			hull.trail = null
 	if dead:
+		if sim != null and hull.damage_time != null and sim - hull.damage_time <= 0.75:
+			info.damage = hull.last_damage
 		_hulls.erase(unit)
 		return
 	hull.poll = poll

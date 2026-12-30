@@ -266,7 +266,9 @@ func _motion() -> void:
 		for r in _of(rows, "aar_hull"):
 			_check(not r.has("victim") and (r.get("motion_candidate") == 1) == (mode in ["unique", "drift"]), "Incorrect motion evidence: " + mode)
 		for r in _sink:
-			_check(not r.has("net_cid") and not r.has("_moving") and not r.has("motion_candidate") and r.event != "track_change", "Leaked local-only evidence")
+			_check(not r.has("net_cid") and not r.has("_moving") and r.event != "track_change", "Leaked local-only evidence")
+			if r.event == "aar_hull":
+				_check((r.get("motion_candidate") == 1) == (mode in ["unique", "drift"]) and not r.has("victim"), "Shared motion hint changed credit")
 		game.free()
 
 

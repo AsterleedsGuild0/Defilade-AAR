@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {summarizeBattle} from '../ledger.mjs'
+import {renderReport} from '../report-page.mjs'
 
 const begin = {event:'begin', schema:2, role:'host', started:'2030-04-01T00:00:00', sim_time:70,
   sides:[{forces:2, ai_slots:[]}, {forces:2, ai_slots:[0]}]}
@@ -113,6 +114,57 @@ test('helicopter clues need a unique pairing, survive delayed motion evidence an
     const ambiguous = summarizeBattle([begin,{...hit,sim_time:70},loss,claim,extra])
     assert.ok(ambiguous.incidents.every(i=>i.hint==='无额外来源线索'))
   }
+})
+
+test('medical and fire contacts explain events without invented rescue or kill credit', () => {
+  const medic = {...target,kind:3,unit:99}
+  const contact = {...down,source:undefined,attribution:'unknown',impact:shooter}
+  const aid = {...recovery,rescuer:medic,rescue_basis:'observed'}
+  const mortar = {...down,index:1,sim_time:75,native_time:75,source:{...shooter,kind:7}}
+  const report = summarizeBattle([begin,roster,contact,aid,mortar,end])
+  assert.equal(report.events[0].contact.name,'松')
+  assert.equal(report.events[1].helper.unit,99)
+  assert.equal(report.events[1].source,null)
+  assert.equal(report.coverage.downKnown,1)
+  assert.equal(report.players.find(p=>p.name==='松').downs,1)
+  assert.equal(report.units.some(u=>u.unit===99),false)
+  const page = renderReport(report)
+  assert.match(page,/曾治疗（候选）/)
+  assert.match(page,/间接火力单位的战果 · 1 条/)
+  assert.match(page,/直接命中线索 · 1 条/)
+  for (const invalid of [{rescuer:target},{rescuer:shooter},{rescue_basis:'maybe'}])
+    assert.equal(summarizeBattle([begin,{...aid,...invalid}]).events[0].helper,undefined)
+  assert.equal(summarizeBattle([begin,{...contact,impact:target}]).events[0].contact,undefined)
+  const local = summarizeBattle([{...begin,role:'client'},{event:'soldier_down',sim_time:72,victim:target,impact:shooter},end])
+  assert.equal(local.events.length,0)
+  assert.equal(local.coverage.down,0)
+  assert.match(renderReport(local),/倒地来源未确认/)
+})
+
+test('compact loss evidence works without private samples and never doubles local readings', () => {
+  const loss = {event:'vehicle_loss',unit:87,victim:{...truck,kind:15},sim_time:72,
+    damage:{before:45,after:0,hint:shooter},telemetry:{duration:2,travel:42,climb:-7}}
+  const report = summarizeBattle([begin,roster,loss])
+  assert.match(report.incidents[0].history,/2\.0 秒.*42 米.*-7 米.*45 → 0/)
+  assert.match(report.incidents[0].hint,/松.*不计分/)
+  assert.equal(report.coverage.hullKnown,0)
+  const raw = {event:'flight_recorder',unit:87,sim_time:72,samples:[[71,0,0,0,45],[72,3,-2,4,0]]}
+  assert.equal(summarizeBattle([begin,raw,loss]).incidents[0].history,'末段 1.0 秒 · 水平位移 5 米 · 高度变化 -2 米；最后一次掉血 45 → 0')
+})
+
+test('service numbers are distinct from units and a salvage action is not proof of acquisition', () => {
+  const actor = {...shooter,record:70,kind:1}
+  const r = {sim_time:72,actor,epoch:1}
+  const report = summarizeBattle([begin,roster,{...r,event:'salvage',active:true,source_record:86,source_team:1},
+    {...r,event:'role_change',from:0,to:1},{...r,event:'weapon_state',field:'pistol_out',from:false,to:true},
+    {event:'crew_enter',record:70,vehicle:{...truck,team:0},epoch:1,sim_time:74},end])
+  const page = renderReport(report)
+  assert.match(page,/搜取、装备与乘员 · 4 条/)
+  assert.match(page,/对象：红方军籍 #86/)
+  assert.match(page,/军籍 #70 · 转岗：步枪兵 → 机枪手/)
+  assert.match(page,/军籍 #70 · 进入乘员名册/)
+  assert.doesNotMatch(page,/捡到机枪/)
+  assert.equal(report.events.length,0)
 })
 
 test('a wreck claimed twice has no confirmed attacker; retransmission is not a second claim', () => {

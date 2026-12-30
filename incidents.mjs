@@ -1,4 +1,4 @@
-// Local evidence stays on its own clock and never feeds the scoring pass.
+// Prefer the raw local sample over its compact projection. Neither scores.
 export function incidentLog(rows, start, actor, {claims, overlap, unresolved}) {
   const losses = new Map(), observations = new Map()
   for (const r of rows) {
@@ -46,7 +46,13 @@ export function incidentLog(rows, start, actor, {claims, overlap, unresolved}) {
     const victim = actor(loss.victim, loss, true)
     const info = observations.get(unit), candidate = candidates.get(unit)
     const history = info?.history ?? []
-    const last = info?.last
+    const t = loss.telemetry, d = loss.damage
+    if (!history.length && t && Number.isFinite(t.duration) && t.duration > 0 && t.duration <= 6 &&
+        Number.isFinite(t.travel) && t.travel >= 0 && t.travel <= 10000 && Number.isFinite(t.climb) && Math.abs(t.climb) <= 10000) {
+      history.push(`末段 ${t.duration.toFixed(1)} 秒 · 水平位移 ${Math.round(t.travel)} 米 · 高度变化 ${Math.round(t.climb)} 米`)
+    }
+    const last = info?.last ?? (d && Number.isFinite(d.before) && Number.isFinite(d.after) && d.before > d.after
+      ? {hp_before:d.before, hp_after:d.after, hint:d.hint, sim_time:loss.sim_time} : null)
     if (last) history.push(`最后一次掉血 ${last.hp_before} → ${last.hp_after}`)
     if (info?.tracked) history.push('曾观测到履带失效')
     const hints = []

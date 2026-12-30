@@ -31,6 +31,10 @@ var _tail := 0
 var _journal_ready := false
 var _probe
 var _flight
+var _rescue
+var _equipment
+var _pending_losses := []
+var _impacts := {}
 var _anchor_at = null
 var _anchors = null
 var _events := 0
@@ -54,6 +58,12 @@ func begin(path: String, game: Node, state: Dictionary, names: bool, sink: Calla
 		var recorder = load(get_script().resource_path.get_base_dir().path_join("flight.gd"))
 		if recorder != null and recorder.can_instantiate():
 			_flight = recorder.new()
+		var kit = load(get_script().resource_path.get_base_dir().path_join("equipment.gd"))
+		if kit != null and kit.can_instantiate():
+			_equipment = kit.new()
+	var aid = load(get_script().resource_path.get_base_dir().path_join("rescue.gd"))
+	if aid != null and aid.can_instantiate():
+		_rescue = aid.new()
 	_arena = game.get("arena").get_instance_id()
 	_names = names
 	_clock(game)
@@ -240,6 +250,34 @@ func _actor(info: Dictionary) -> Dictionary:
 	return result
 
 
+# A shot contact is neither damage nor a kill. Keep only one unambiguous
+# shooter per target between two consecutive samples, never across a revival.
+func _fired(who, _from, _to, hit) -> void:
+	if typeof(hit) != TYPE_OBJECT or not is_instance_valid(hit) or not is_instance_valid(who):
+		return
+	var target = _units.get(hit.get_instance_id())
+	var shooter = _units.get(who.get_instance_id())
+	if target == null or shooter == null or target.seen != _poll_id or shooter.seen != _poll_id or target.dead or target.downed or target.crew != null:
+		return
+	var prior = _impacts.get(target.unit)
+	if prior == null:
+		_impacts[target.unit] = {"source":shooter, "kind":shooter.kind, "at":Time.get_ticks_msec()}
+	elif prior.source != null and prior.source.unit == shooter.unit:
+		prior.at = Time.get_ticks_msec()
+	else:
+		prior.source = null
+
+
+func _contact(target: Dictionary):
+	var shot = _impacts.get(target.unit)
+	if shot == null or shot.source == null or _now - shot.at > 750 or target.since >= _poll_id:
+		return null
+	var source: Dictionary = shot.source
+	if source.seen != _poll_id or source.since >= _poll_id or source.kind != shot.kind or source.team < 0 or target.team < 0 or source.team == target.team:
+		return null
+	return _actor(source)
+
+
 func _scan(units, vehicle: bool) -> void:
 	if not units is Array:
 		return
@@ -266,7 +304,11 @@ func _scan(units, vehicle: bool) -> void:
 			_serial += 1
 			prior = {"unit":_serial, "dead":dead, "downed":down, "since":_poll_id}
 			_units[key] = prior
+			if not vehicle and not dead and u.has_signal("fired") and not u.is_connected("fired", _fired):
+				u.connect("fired", _fired)
 		elif prior.owner != owner or prior.crew != crew:
+			if prior.owner != owner:
+				prior.erase("equipment")
 			prior.erase("down_credit")
 			prior.since = _poll_id
 		prior.seen = _poll_id
@@ -276,6 +318,9 @@ func _scan(units, vehicle: bool) -> void:
 			prior.erase("down_credit")
 			prior.since = _poll_id
 			prior.epoch = _unit_epoch
+			prior.erase("equipment")
+		if _equipment != null and not dead:
+			_equipment.sample(u, prior, kind, crew, _poll_id, _local, _actor)
 		# Some recorders assign the ID after spawn. Only accept explicit replay
 		# fields, never the military, observation, network or Godot instance ID.
 		var observed := _number(u.get("replay_id"))
@@ -319,6 +364,8 @@ func _scan(units, vehicle: bool) -> void:
 				position = _position(u)
 			if not position.is_empty():
 				_anchors.append([prior.unit, position])
+		if not vehicle and _rescue != null:
+			_rescue.sample(u, prior, _poll_id, _sim)
 		if vehicle and _file != null and not prior.dead:
 			if _flight != null:
 				_flight.sample(u, prior, hp, dead, _sim, _poll_id, _units, _local)
@@ -361,7 +408,25 @@ func _loss(v, info: Dictionary) -> void:
 			hit.unit = known.unit
 			hit.source = _actor(known)
 		row.last_hit = hit
-	_emit(row)
+	# Flush after flight.prune: a shooter may be scanned after this victim.
+	_pending_losses.append([row, info])
+
+
+func _flush_losses() -> void:
+	for pair in _pending_losses:
+		var row: Dictionary = pair[0]
+		var info: Dictionary = pair[1]
+		if info.has("telemetry"):
+			row.telemetry = info.telemetry
+			info.erase("telemetry")
+		var last = info.get("damage")
+		if last != null:
+			row.damage = {"before":last.hp_before, "after":last.hp_after}
+			if last.has("hint") and last.hint.team != info.team:
+				row.damage.hint = last.hint
+			info.erase("damage")
+		_emit(row)
+	_pending_losses.clear()
 
 
 func _soldier_change(u, info: Dictionary, down: bool, dead: bool) -> void:
@@ -388,8 +453,13 @@ func _flush_casualties() -> void:
 				row.preceding_down = info.down_credit
 				_linked_deaths += 1
 			info.erase("down_credit")
+		if row.event != "soldier_recovered" and not row.was_downed and not row.has("preceding_down"):
+			var shot = _contact(info)
+			if shot != null:
+				row.impact = shot
 		_emit(row)
 	_casualties.clear()
+	_impacts.clear()
 
 
 # Military IDs may be reused or shared with a crew. Resolve only a unique,
@@ -499,6 +569,12 @@ func _attribute(row: Dictionary, hull: bool, initial: bool) -> void:
 	if not hull and target != null and _casualties.has(target.unit):
 		var change: Dictionary = _casualties[target.unit]
 		if change.event == "soldier_down" or (change.event == "soldier_death" and not change.was_downed):
+			if source == null and row.attribution in ["unknown", "unresolved_record"] and _sim != null and row.has("native_time") and absf(_sim - row.native_time) <= 0.75:
+				var shot = _contact(target)
+				if shot != null and row.source_team in [-1, shot.team]:
+					row.impact = shot
+			if change.event == "soldier_death":
+				_impacts.erase(target.unit)
 			# Multiple downs in one sample cannot be disambiguated, even
 			# when only one source could be resolved.
 			if target.has("down_credit") or row.attribution != "native":
@@ -564,13 +640,12 @@ func _aar(entries: Array, records, initial: bool) -> void:
 		if row.event == "native_event":
 			_local(row, extra)
 			continue
-		# Only expose unique motion candidates in the local evidence log.
-		# They must never pass as confirmed victims to the ledger or wire.
+		# Share only the candidate serial, not coordinates or a confirmed victim.
 		if row.has("_moving"):
 			var moving: Dictionary = row._moving
 			row.erase("_moving")
-			if extra != null and moving.near == 1 and moving.claims == 0:
-				extra.motion_candidate = moving.victim.unit
+			if moving.near == 1 and moving.claims == 0:
+				row.motion_candidate = moving.victim.unit
 		if extra != null and row.has("xz") and (extra.values[4] == null or extra.values[5] == null):
 			extra.xz = null
 		_attribute(row, row.event == "aar_hull", initial)
@@ -610,6 +685,9 @@ func _sample(game: Node, final: bool) -> void:
 		_scan(game.get("vehicles"), true)
 		if _flight != null:
 			_flight.prune(_poll_id)
+		_flush_losses()
+		if _rescue != null:
+			_rescue.finish_poll(_units, _casualties, _poll_id, _sim, _actor)
 		if _anchors != null:
 			if not _anchors.is_empty():
 				_local({"event":"anchors", "positions":_anchors})
@@ -641,6 +719,10 @@ func finish(game: Node, reason: String) -> void:
 		# arena's units or reuse stale bodies to attribute the last entries.
 		if is_instance_valid(_book) and (not is_instance_valid(game) or not is_instance_valid(game.get("arena"))):
 			_sample(null, true)
+	for id in _units:
+		var body = instance_from_id(id)
+		if is_instance_valid(body) and body.has_signal("fired") and body.is_connected("fired", _fired):
+			body.disconnect("fired", _fired)
 	_emit({"event":"end", "reason":reason, "observed_units":_serial, "aar_available":_journal_ready,
 		"aar_events":_events, "vehicle_losses":_losses, "soldier_downs":_downs, "soldier_deaths":_deaths,
 		"deaths_with_native_down":_linked_deaths, "native_hulls_with_source":_linked_hulls})

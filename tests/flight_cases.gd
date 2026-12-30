@@ -28,6 +28,15 @@ class Body:
 	var replay_id
 	var net_id := 301
 
+class Rifle:
+	extends Body
+	signal fired(who, origin, end, hit)
+
+class Book:
+	extends Node
+	var aar := []
+	var aar_recs := {}
+
 var _failed := false
 var _collector
 var _path := "user://flight_cases_%d.jsonl" % OS.get_process_id()
@@ -53,6 +62,8 @@ func _run() -> void:
 	_losses()
 	_continuity()
 	_hints(recorder.new())
+	_shots()
+	_compact()
 	if not _failed:
 		print("flight cases passed")
 	quit(1 if _failed else 0)
@@ -84,6 +95,82 @@ func _finish(battle, game: MatchState) -> Array:
 		if row is Dictionary and row.event in ["vehicle_hit", "flight_recorder"]:
 			rows.append(row)
 	return rows
+
+
+func _shots() -> void:
+	for mode in ["unique", "mixed", "stale", "changed", "friendly", "native", "revived"]:
+		var game := MatchState.new()
+		var book := Book.new()
+		book.name = "VeteranBook"
+		game.add_child(book)
+		for i in 3:
+			var s := Rifle.new()
+			s.team = 1 if i == 2 and mode != "friendly" else 0
+			s.record = {"id":10 + i}
+			game.soldiers.append(s)
+			game.add_child(s)
+		var gun: Rifle = game.soldiers[0]
+		var target: Rifle = game.soldiers[2]
+		var battle = _start(game)
+		game.sim_time = 0.2
+		gun.fired.emit(gun, Vector3.ZERO, Vector3.ONE, target)
+		if mode == "mixed":
+			game.soldiers[1].fired.emit(game.soldiers[1], Vector3.ZERO, Vector3.ONE, target)
+		if mode == "changed":
+			gun.record = {"id":21}
+		if mode == "stale":
+			battle.poll(game)
+		target.downed = true
+		book.aar.append([0,0.2,12,target.team,0,0,0,10 if mode == "native" else -1,0 if mode == "native" else -1])
+		battle.poll(game)
+		if mode == "revived":
+			target.downed = false
+			battle.poll(game)
+			target.dead = true
+			battle.poll(game)
+		battle.finish(game,"ended")
+		_check(gun.fired.get_connections().is_empty(), "Leaked the shooter subscription after the round")
+		var rows := FileAccess.get_file_as_string(_path).split("\n", false)
+		var seen := 0
+		for line in rows:
+			var row: Dictionary = JSON.parse_string(line)
+			if row.event == "aar_down":
+				seen += 1
+				_check(row.has("impact") == (mode in ["unique","revived"]), "Misclassified direct contact: " + mode)
+				_check((row.attribution == "native") == (mode == "native"), "Contact changed attribution")
+				if row.has("impact"):
+					_check(row.impact.record == 10 and row.impact.unit == 1, "Wrong shooter on direct contact")
+			elif row.event == "soldier_death":
+				_check(not row.has("impact") and not row.has("preceding_down"), "Pre-recovery contact leaked to death")
+		_check(seen == 1, "Lost the original casualty: " + mode)
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_path))
+		game.free()
+
+
+func _compact() -> void:
+	var game := MatchState.new()
+	var heli := _vehicle(game, true)
+	var gun := _vehicle(game, false)
+	gun.team = 1
+	var battle = _start(game)
+	game.sim_time = 0.25
+	heli.position = Vector3(3,-2,4)
+	heli.hit_by = gun
+	heli.hit_by_ms = Time.get_ticks_msec()
+	heli.hp = 0
+	battle.finish(game,"ended")
+	var rows := FileAccess.get_file_as_string(_path).split("\n", false)
+	var losses := 0
+	for line in rows:
+		var r: Dictionary = JSON.parse_string(line)
+		if r.event != "vehicle_loss":
+			continue
+		losses += 1
+		_check(r.telemetry == {"duration":0.25,"travel":5.0,"climb":-2.0}, "Incorrect terminal flight summary")
+		_check(r.damage.before == 100 and r.damage.after == 0 and r.damage.hint.unit == 2, "Missing late-scanned source")
+	_check(losses == 1, "Missing or repeated compact helicopter evidence")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(_path))
+	game.free()
 
 
 func _vehicle(game: MatchState, helicopter: bool) -> Body:

@@ -160,15 +160,33 @@ export function renderReport(report) {
         <b>${observation ? '本机' : '房主'}编号 ${number(r)} · ${esc(r.kind || '未知载具')}</b>　${name(r)}${r.hits == null ? '' : ` · 受损记录 ${esc(r.hits)} 条`}
         <p>损失轨迹：${esc(r.history)}</p><p>受击线索：${esc(r.hint || '未知')}</p></div></li>`
     }
-    return `<section class="stories"><h2>本地黑匣子</h2>
+    return `<section class="stories"><h2>载具黑匣子</h2>
       <p class="note">从${observation ? '本机开始记录' : '开局'}算起，最新在前。编号仅在本份记录内有效。一次掉血可能包含多次命中。受击线索不是官方归因，不认定击杀，不计入战绩。</p>
       <ol class="career-log">${rows.slice(0,4).map(incident).join('')}</ol>
       ${rows.length > 4 ? `<details><summary>更早的 ${rows.length - 4} 条记录</summary><ol class="career-log">${rows.slice(4).map(incident).join('')}</ol></details>` : ''}</section>`
   }
+  function fieldLog() {
+    const rescues = events.filter(e => e.helper), contacts = report.contacts ?? []
+    const guns = events.filter(e => e.artillery), kit = report.equipment ?? []
+    if (!(rescues.length || contacts.length || guns.length || kit.length)) return ''
+    function group(title, rows, describe) {
+      if (!rows.length) return ''
+      return `<details><summary>${title} · ${rows.length} 条</summary><ol class="career-log">${rows.map(r =>
+        `<li><time>${clock(r.time, true)}</time><div>${describe(r)}</div></li>`).join('')}</ol></details>`
+    }
+    return `<section class="stories" id="evidence"><h2>战地见闻</h2>
+      <p class="note">按本份记录的时钟排列。治疗动作不代表完成救援，搜取不代表获得武器。命中线索不计分，炮兵身份不能证明弹道。</p>
+      ${group('救援关系', rescues, e => `${actor(e.helper)}　${e.rescueBasis === 'explicit' ? '救起' : '曾治疗（候选）'}　${actor(e.victim)} · 恢复`)}
+      ${group('搜取、装备与乘员', kit, r => `${actor(r.actor)}　${r.epoch >= 0 ? `第 ${esc(r.epoch)} 册 · ` : ''}${r.record >= 0 ? `军籍 #${esc(r.record)} · ` : ''}${esc(r.text)}`)}
+      ${group('直接命中线索', contacts, e => `${actor(e.contact)}　命中　${actor(e.victim)} · ${e.type === 'down' ? '倒地' : '阵亡'}来源未确认`)}
+      ${group('间接火力单位的战果', guns, e => `${actor(e.source)}　${verbs[e.type]}　${actor(e.victim)}`)}
+    </section>`
+  }
   function entry(e) {
-    const missing = e.type === 'recovered' ? '不记救护者' : e.type === 'death' ? '未关联击倒' : '来源未知'
+    const missing = e.type === 'recovered' ? '救护者未知' : e.type === 'death' ? '未关联击倒' : '来源未知'
     const link = e.linked ? `<small>${e.type === 'death' ? '关联击倒' : '随后阵亡'}</small>` : ''
-    return `<li class="log" data-type="${esc(e.type)}"${e.linked ? ' data-linked' : ''}><time>${clock(e.time, true)}</time><div>${actor(e.source, missing)}</div><b>${verbs[e.type]}${link}</b><div>${actor(e.victim, '受击方未知')}</div></li>`
+    const help = e.helper ? `<small>${e.rescueBasis === 'explicit' ? '救起' : '治疗候选'}</small>` : ''
+    return `<li class="log" data-type="${esc(e.type)}"${e.linked ? ' data-linked' : ''}><time>${clock(e.time, true)}</time><div>${actor(e.source ?? e.helper, missing)}${help}</div><b>${verbs[e.type]}${link}</b><div>${actor(e.victim, '受击方未知')}${e.contact ? `<small>命中线索（不计分）：${actor(e.contact)}</small>` : ''}</div></li>`
   }
   const recordLabel = p => `军籍 #${esc(p.record)}`
   const bookLabel = p => `${side(p)} · ${p.epoch >= 0 ? `第 ${esc(p.epoch)} 册` : '册次未记'}`
@@ -290,7 +308,7 @@ ${complete ? '' : '<p class="warning">未见完整的结束记录。以下只统
   <section><h2><small>02</small> 王牌单位</h2><div class="ranks">${column('击倒 · 次', shooters, 'downs')}${column('击毁 · 辆', hunters, 'hulls')}</div></section>
 </div>
 <p class="note">点指挥官或单位可追踪交锋。只有确认双方归属且阵营相对，才给出手方记战果。来源不明的损失仍列入记录。单位编号仅限本局。</p>`}
-${fieldNotes()}${highlights()}${blackBox()}
+${fieldNotes()}${highlights()}${fieldLog()}${blackBox()}
 ${observation ? '' : `<section id="careers"><h2><small>03</small> 一个小兵的一生</h2>${directory()}</section>`}
 <section id="timeline" tabindex="-1"><h2>${observation ? '本机观测记录' : '<small>04</small> 交战记录'}</h2>
 ${observation ? '' : `

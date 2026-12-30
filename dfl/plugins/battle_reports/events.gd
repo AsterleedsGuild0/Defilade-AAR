@@ -1,12 +1,15 @@
 extends RefCounted
 
-# Only attributed battle facts cross machines. In particular never forward a raw
-# roster, coordinates, observation snapshots, hit hints, or native peer objects.
+# Project both outgoing and incoming events. Evidence stays separate from credit;
+# never copy raw actors, hit snapshots, coordinates, trajectories or peer data.
 const EVENTS := ["begin", "occupancy", "aar_down", "aar_hull", "vehicle_loss", "soldier_death", "soldier_recovered", "end"]
 const CREDITS := ["native", "unknown", "preexisting", "unresolved_record", "conflicting_record", "friendly"]
 
+static func _finite(n) -> bool:
+	return (n is int or n is float) and is_finite(n)
+
 static func _number(n) -> bool:
-	return (n is int or n is float) and is_finite(n) and n >= -1 and n <= 2147483647
+	return _finite(n) and n >= -1 and n <= 2147483647
 
 static func _int_field(n) -> bool:
 	return _number(n) and int(n) == n
@@ -25,10 +28,72 @@ static func _actor(data) -> Dictionary:
 	if data.get("category") not in ["soldier", "vehicle"] or actor.unit <= 0:
 		return {}
 	actor.category = data.category
-	actor.affiliation = "ai" if data.get("affiliation") == "ai" else "unknown"
+	var affiliation = data.get("affiliation")
+	actor.affiliation = "ai" if affiliation is String and affiliation == "ai" else "unknown"
 	if _int_field(data.get("record")):
 		actor.record = int(data.record)
 	return actor
+
+static func _known_team(team: int) -> bool:
+	return team >= 0 and team < 32
+
+static func _enemy(data, team: int, unit: int) -> Dictionary:
+	var actor := _actor(data)
+	if actor.is_empty() or not _known_team(team) or not _known_team(actor.team):
+		return {}
+	if actor.unit == unit or actor.team == team:
+		return {}
+	return actor
+
+static func _rescue(raw: Dictionary, row: Dictionary) -> void:
+	if raw.get("rescue_basis") not in ["explicit", "observed"] or row.victim.category != "soldier":
+		return
+	var rescuer := _actor(raw.get("rescuer"))
+	if rescuer.is_empty() or rescuer.category != "soldier" or rescuer.unit == row.unit:
+		return
+	if _known_team(rescuer.team) and rescuer.team == row.victim.team:
+		row.rescuer = rescuer
+		row.rescue_basis = raw.rescue_basis
+
+static func _loss(raw: Dictionary, row: Dictionary) -> void:
+	var telemetry = raw.get("telemetry")
+	if telemetry is Dictionary:
+		var duration = telemetry.get("duration")
+		var travel = telemetry.get("travel")
+		var climb = telemetry.get("climb")
+		if (_finite(duration) and duration >= 0 and duration <= 6
+				and _finite(travel) and travel >= 0 and travel <= 10000
+				and _finite(climb) and climb >= -10000 and climb <= 10000):
+			row.telemetry = {"duration":duration, "travel":travel, "climb":climb}
+	var damage = raw.get("damage")
+	if not damage is Dictionary:
+		return
+	var before = damage.get("before")
+	var after = damage.get("after")
+	if not _finite(before) or not _finite(after) or before <= after:
+		return
+	row.damage = {"before":before, "after":after}
+	if damage.has("hint"):
+		var hint := _enemy(damage.hint, row.victim.team, row.unit)
+		if not hint.is_empty():
+			row.damage.hint = hint
+
+static func _aar_evidence(raw: Dictionary, row: Dictionary) -> void:
+	var hull: bool = row.event == "aar_hull"
+	if hull and not row.has("victim"):
+		var candidate = raw.get("motion_candidate")
+		if _int_field(candidate) and candidate > 0:
+			row.motion_candidate = int(candidate)
+	if not raw.has("impact") or row.has("source") or row.attribution not in ["unknown", "unresolved_record"]:
+		return
+	var unit: int = row.get("motion_candidate", 0)
+	if row.has("victim"):
+		if row.victim.team != row.victim_team or row.victim.category != ("vehicle" if hull else "soldier"):
+			return
+		unit = row.victim.unit
+	var impact := _enemy(raw.impact, row.victim_team, unit)
+	if not impact.is_empty() and (row.source_team < 0 or row.source_team == impact.team):
+		row.impact = impact
 
 static func _begin(raw: Dictionary, row: Dictionary) -> bool:
 	var start = raw.get("started")
@@ -97,6 +162,7 @@ static func project(raw: Dictionary) -> Dictionary:
 					row[key] = _actor(raw[key])
 					if row[key].is_empty():
 						return {}
+			_aar_evidence(raw, row)
 		_:
 			row.victim = _actor(raw.get("victim"))
 			if row.victim.is_empty() or row.victim.unit != raw.get("unit"):
@@ -110,4 +176,12 @@ static func project(raw: Dictionary) -> Dictionary:
 				if ref.source.is_empty() or not _ids(prev, ref, ["epoch", "index"]):
 					return {}
 				row.preceding_down = ref
+			elif raw.event == "soldier_death" and row.victim.category == "soldier" and raw.has("impact") and not raw.has("source"):
+				var impact := _enemy(raw.impact, row.victim.team, row.unit)
+				if not impact.is_empty():
+					row.impact = impact
+			elif raw.event == "soldier_recovered":
+				_rescue(raw, row)
+			elif raw.event == "vehicle_loss" and row.victim.category == "vehicle":
+				_loss(raw, row)
 	return row

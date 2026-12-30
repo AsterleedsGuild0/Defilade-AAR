@@ -408,6 +408,56 @@ function serviceBook(rows, start, actor) {
   return {observe, native, casualty, loss, finish}
 }
 
+// Evidence is attached after adjudication. In particular a medic does not
+// become an attacker, nor does a weapon contact become a native DOWN.
+function fieldEvidence(r, event, actor) {
+  const {victim, type, source} = event
+  if (victim.unit <= 0 || victim.team < 0 || victim.force < 0) return
+  if (type === 'recovered' && r.rescuer?.category === 'soldier' && r.victim?.category === 'soldier' &&
+      ['explicit','observed'].includes(r.rescue_basis)) {
+    const helper = actor(r.rescuer)
+    if (helper.team === victim.team && helper.force >= 0 && helper.unit > 0 && helper.unit !== victim.unit) {
+      event.helper = helper
+      event.rescueBasis = r.rescue_basis
+    }
+  } else if (!source && r.impact && ['down','death'].includes(type) && !r.preceding_down &&
+      !r.was_downed && !r.source && (type === 'death' || ['unknown','unresolved_record'].includes(r.attribution))) {
+    const hit = actor(r.impact)
+    if (hit.team >= 0 && hit.team !== victim.team && hit.force >= 0 && hit.unit > 0 && hit.unit !== victim.unit &&
+        (id(r.source_team) < 0 || r.source_team === hit.team)) event.contact = hit
+  }
+  if (source && (type === 'down' || type === 'hull')) {
+    const indirect = r.source.category === 'vehicle' ? [3,5,18,26,28].includes(r.source.kind) : [7,8].includes(r.source.kind)
+    if (indirect) event.artillery = true
+  }
+}
+
+function equipmentNote(r, start, actor) {
+  if (!Number.isFinite(r.sim_time) || r.sim_time < start) return
+  const crew = r.event === 'crew_enter' || r.event === 'crew_exit'
+  const raw = crew ? r.vehicle : r.actor
+  if (raw?.category !== (crew ? 'vehicle' : 'soldier') || id(raw.unit) <= 0 || id(raw.team) < 0 || id(raw.force) < 0) return
+  const record = id(crew ? r.record : raw.record)
+  let text
+  if (crew && record >= 0) {
+    text = r.event === 'crew_enter' ? '进入乘员名册' : '离开乘员名册'
+  } else if (r.event === 'role_change' && soldiers[id(r.from)] && soldiers[id(r.to)] && r.from !== r.to) {
+    text = `转岗：${soldiers[r.from]} → ${soldiers[r.to]}`
+  } else if (r.event === 'salvage' && typeof r.active === 'boolean') {
+    text = r.active ? '开始搜取' : '结束搜取'
+    if (id(r.source_record) >= 0 && [0,1].includes(r.source_team)) text += ` · 对象：${r.source_team ? '红' : '蓝'}方军籍 #${r.source_record}`
+    const kind = id(r.salvage_cls_kind ?? r.salvage_cls)
+    if (soldiers[kind]) text += ` · ${soldiers[kind]}装备`
+  } else if (r.event === 'weapon_change' && id(r.from) >= 0 && id(r.to) >= 0 && r.from !== r.to) {
+    text = `武器编号 ${r.from} → ${r.to}`
+  } else if (r.event === 'weapon_state' && typeof r.from === 'boolean' && typeof r.to === 'boolean' && r.from !== r.to) {
+    if (r.field === 'pistol_out') text = r.to ? '拔出手枪' : '收起手枪'
+    if (r.field === 'rifle_down') text = r.to ? '放下步枪' : '步枪放下状态解除'
+    if (r.field === '_rpg_in_hand') text = r.to ? '手持火箭筒' : '收起火箭筒'
+  }
+  if (text) return {time:r.sim_time - start, actor:actor(raw), text, record, epoch:id(r.epoch)}
+}
+
 export function summarizeBattle(rows, rosterRows = []) {
   const begin = rows.find(r => r?.event === 'begin')
   const start = Number.isFinite(begin?.sim_time) ? begin.sim_time : 0
@@ -451,8 +501,20 @@ export function summarizeBattle(rows, rosterRows = []) {
   }
 
   const book = serviceBook(rows, start, actor)
+  const equipment = [], contacts = []
   for (const r of rows) {
     if (r) book.observe(r)
+    // A member's local window has no authoritative DOWN journal. Preserve
+    // observed shot contacts in the notebook, outside the casualty ledger.
+    if (observation && r?.event === 'soldier_down' && r.impact && r.victim && Number.isFinite(r.sim_time) && r.sim_time >= start) {
+      const note = {time:r.sim_time - start, victim:actor(r.victim), type:'down'}
+      fieldEvidence({...r, attribution:'unknown'}, note, actor)
+      if (note.contact) contacts.push(note)
+    }
+    if (r?.actor || r?.vehicle) {
+      const note = equipmentNote(r, start, actor)
+      if (note) equipment.push(note)
+    }
     const native = r?.event === 'aar_down' || r?.event === 'aar_hull'
     if (!native && r?.event !== 'soldier_death' && r?.event !== 'soldier_recovered' && r?.event !== 'vehicle_loss' && r?.event !== 'end') continue
     const key = native ? ref(r) : null
@@ -502,6 +564,7 @@ export function summarizeBattle(rows, rosterRows = []) {
       activeDown.delete(unit)
       if (r.event === 'soldier_recovered') {
         event.type = 'recovered'
+        fieldEvidence(r, event, actor)
         coverage.recovered++
         score(victim, 'recovered')
         book.casualty(r, event)
@@ -522,12 +585,14 @@ export function summarizeBattle(rows, rosterRows = []) {
       }
       book.casualty(r, event, down?.participants)
     }
+    fieldEvidence(r, event, actor)
+    if (event.contact) contacts.push(event)
     if (hull) book.loss(r, event)
   }
   events.sort((a,b) => a.time - b.time)
   const report = {started:typeof begin?.started === 'string' ? begin.started : '', duration, complete,
     players:[...players.values()], units:[...units.values()], events, coverage, careers:book.finish(),
-    observation, incidents:incidentLog(rows, start, actor, evidence),
+    observation, equipment, contacts, incidents:incidentLog(rows, start, actor, evidence),
     highlights:observation ? [] : highlights(events, coverage)}
   report.stories = storyDesk(report, endTime)
   return report

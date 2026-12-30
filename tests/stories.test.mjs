@@ -92,7 +92,7 @@ test('local recorder displays only histories, in relative time order, with escap
   const report = summarizeBattle([begin, loss(99,112)])
   const item = {time:12, unit:99, name:'<人>', kind:'<机>', hits:2, history:'HP 7 → 0 <img>', hint:'</script><b>甲&乙'}
   report.incidents = [{...item,history:'  '}, {...item,history:undefined}]
-  assert.doesNotMatch(renderReport(report),/本地黑匣子/)
+  assert.doesNotMatch(renderReport(report),/载具黑匣子/)
   report.incidents.push(item,{...item,time:15.125,unit:100,hint:'',history:'HP 8 → 1'})
   const html = renderReport(report)
   assert.match(text(html),/\+15\.125 秒 房主编号 #100.*受击线索：未知.*\+12 秒 房主编号 #99 · &lt;机&gt; &lt;人&gt; · 受损记录 2 条/)
