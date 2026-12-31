@@ -30,7 +30,7 @@ try {
     $manifest = [IO.File]::ReadAllBytes("$out/SHA256SUMS.txt")
     if ([Text.Encoding]::ASCII.GetString($manifest) -cne ($sums -join '')) { throw 'SHA256SUMS.txt 内容或格式错误。' }
 
-    $expected = @('INSTALL.md', $viewer)
+    $expected = @('INSTALL.md', 'LICENSE', $viewer)
     foreach ($file in 'plugin.json','main.gd','capture.gd','battle.gd','flight.gd','equipment.gd','rescue.gd','veterans.gd','wire.gd','events.gd','channel.gd') {
         $expected += "$plugin/$file"
     }
