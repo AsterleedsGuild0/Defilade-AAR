@@ -1,6 +1,9 @@
 import {incidentLog} from './incidents.mjs'
 import {lifeStories} from './life-stories.mjs'
 import {frontStories} from './front-stories.mjs'
+import {jointStories} from './joint-stories.mjs'
+import {battleBrief} from './brief.mjs'
+import {reconcileNative} from './native-evidence.mjs'
 
 // Indices follow the replay header's classes and hulls, not military record roles.
 const soldiers = [
@@ -28,11 +31,11 @@ const storyHelpers = {
 
 // Let different protagonists and columns lead the edition. Within a column
 // prefer one entry per commander before filling spare slots by score.
-function storyDesk(report, endTime) {
+function storyDesk(report, endTime, humanSeats) {
   if (report.observation) return []
   const events = report.events.some(e => e.untimed) ? report.events.filter(e => !e.untimed) : report.events
   const timed = {...report, events, complete:report.complete && endTime === report.duration}
-  const pool = lifeStories(timed, storyHelpers).concat(frontStories(timed, storyHelpers))
+  const pool = lifeStories(timed, storyHelpers).concat(frontStories(timed, storyHelpers), jointStories(timed, humanSeats))
   pool.sort((a,b) => b.score - a.score)
   const columns = new Map(), leads = [], rest = [], featured = new Set()
   for (const story of pool) {
@@ -81,7 +84,7 @@ function namesBySeat(rows, rosterRows, sides) {
       const duplicate = id(p.player) >= 0 && occupants.has(p.player)
       if (duplicate) snapshot.set(occupants.get(p.player), null)
       else if (id(p.player) >= 0) occupants.set(p.player, key)
-      if (duplicate || shared || !name || side?.ai_slots?.includes(force) || snapshot.has(key)) snapshot.set(key, null)
+      if (duplicate || shared || !name || sides?.[team]?.ai_slots?.includes(force) || side?.ai_slots?.includes(force) || snapshot.has(key)) snapshot.set(key, null)
       else snapshot.set(key, {team, force, name, count, player:p.player, seat:p.seat})
     }
     // A player ordinal is meaningful only within this one roster stream.
@@ -97,12 +100,11 @@ function namesBySeat(rows, rosterRows, sides) {
   // Headless hosts know occupancy even without the lobby. A force must have
   // just one occupant in every snapshot that supplies this independent check.
   for (const row of rows) {
-    if (row?.event !== 'occupancy' && !(row?.event === 'roster' && row.available === false)) continue
+    if (row?.event !== 'occupancy' && row?.event !== 'roster' && row?.event !== 'begin') continue
     for (const [key, {team, force, count}] of stable) {
       const side = row.sides?.[team], slots = side?.player_slots
-      if (!Array.isArray(slots)) continue
-      if ((count != null && side.forces !== count) || side.ai_slots?.includes(force) ||
-          !slots.includes(force) || slots.indexOf(force) !== slots.lastIndexOf(force)) stable.delete(key)
+      if (side?.ai_slots?.includes(force) || (Array.isArray(slots) && ((count != null && side.forces !== count) ||
+          !slots.includes(force) || slots.indexOf(force) !== slots.lastIndexOf(force)))) stable.delete(key)
     }
   }
   for (const [key, p] of stable) names.set(key, p.name)
@@ -181,7 +183,7 @@ function hullEvidence(rows) {
       }
     }
   }
-  return {claims, contested, overlap, unresolved}
+  return {claims, contested, overlap, unresolved, direct:new Map()}
 }
 
 // Work only from the deduplicated, adjudicated timeline. A side can have a
@@ -345,6 +347,16 @@ function serviceBook(rows, start, actor) {
     const {victim, time, type} = event
     if ((r.unit != null && r.unit !== victim.unit) || (r.epoch != null && id(r.epoch) < 0)) return
     const epoch = r.epoch ?? current
+    if (event.nativeDeath) {
+      const p = person(epoch, victim.team, event.nativeDeath.record)
+      p.deaths++
+      p.events.push({time, type, nativeDeath:true})
+      return
+    }
+    if (event.nativeRescue) {
+      const {record, recipient} = event.nativeRescue
+      person(epoch, victim.team, record).events.push({time, type:'aid', otherRecord:recipient})
+    }
     const to = participant(epoch, r.victim, victim, r.victim_record, time, false)
     if (!to) return
     const from = event.linked && down?.to === to ? down.from : undefined
@@ -353,7 +365,9 @@ function serviceBook(rows, start, actor) {
       from.events.push({time, type:'linked', actor:event.source, other:victim, otherRecord:to.record})
     }
     to[type === 'death' ? 'deaths' : 'recovered']++
-    to.events.push({time, type, actor:victim, other:from ? event.source : null, otherRecord:from?.record})
+    const entry = {time, type, actor:victim, other:from ? event.source : null, otherRecord:from?.record}
+    if (event.nativeRescue) entry.aidRecord = event.nativeRescue.record
+    to.events.push(entry)
   }
 
   function loss(r, event) {
@@ -388,7 +402,7 @@ function serviceBook(rows, start, actor) {
     if (profiles.length) readProfiles()
     const careers = []
     for (const p of people.values()) {
-      if (!p.service.length && !p.changes.length) continue
+      if (!p.service.length && !p.changes.length && !p.events.length) continue
       p.service.sort((a,b) => a.time - b.time)
       let seen
       for (const a of p.service) {
@@ -463,7 +477,9 @@ export function summarizeBattle(rows, rosterRows = []) {
   const start = Number.isFinite(begin?.sim_time) ? begin.sim_time : 0
   const observation = begin?.role === 'client'
   if (observation) rows = rows.filter(r => r?.event !== 'aar_hull' && r?.event !== 'aar_down')
+  rows = reconcileNative(rows)
   const names = namesBySeat(rows, rosterRows, begin?.sides)
+  const humanSeats = new Set(names.keys())
   const players = new Map(), units = new Map(), events = []
   const coverage = {down:0, downKnown:0, hull:0, hullKnown:0, death:0, linked:0, recovered:0}
   const seen = new Set(), wrecks = new Set(), activeDown = new Map()
@@ -477,6 +493,7 @@ export function summarizeBattle(rows, rosterRows = []) {
     const team = id(raw?.team ?? row?.victim_team), force = id(raw?.force)
     const unit = id(raw?.unit ?? row?.unit)
     const ai = raw?.affiliation === 'ai' || begin?.sides?.[team]?.ai_slots?.includes(force)
+    if (ai) humanSeats.delete(seat(team, force))
     const name = owner(team, force, ai, names)
     const kindId = id(raw?.kind ?? row?.victim_kind)
     const kind = (raw?.category === 'vehicle' || vehicle) ? vehicles[kindId] ?? '未知载具' : soldiers[kindId] ?? '未知兵种'
@@ -549,6 +566,7 @@ export function summarizeBattle(rows, rosterRows = []) {
       const source = actor(r.source)
       if ((!hull || !contested.has(unit)) && confirmed(r, source, victim)) {
         coverage[event.type + 'Known']++
+        if (hull) evidence.direct.set(unit, r)
         event.source = source
         score(source, hull ? 'hulls' : 'downs')
       }
@@ -564,6 +582,9 @@ export function summarizeBattle(rows, rosterRows = []) {
       activeDown.delete(unit)
       if (r.event === 'soldier_recovered') {
         event.type = 'recovered'
+        if (r.native_rescue) {
+          event.nativeRescue = {epoch:r.epoch, record:r.native_rescue.record, recipient:r.victim.record}
+        }
         fieldEvidence(r, event, actor)
         coverage.recovered++
         score(victim, 'recovered')
@@ -572,6 +593,7 @@ export function summarizeBattle(rows, rosterRows = []) {
       }
       event.type = 'death'
       coverage.death++
+      if (r.death_basis === 'native_record') event.nativeDeath = {epoch:r.epoch, record:r.victim_record}
       score(victim, 'deaths')
       // Death is observed independently. Only an explicit native reference in
       // this uninterrupted episode links it to an attacker, never a hit hint.
@@ -594,6 +616,8 @@ export function summarizeBattle(rows, rosterRows = []) {
     players:[...players.values()], units:[...units.values()], events, coverage, careers:book.finish(),
     observation, equipment, contacts, incidents:incidentLog(rows, start, actor, evidence),
     highlights:observation ? [] : highlights(events, coverage)}
-  report.stories = storyDesk(report, endTime)
+  report.brief = battleBrief(report, humanSeats)
+  for (const card of report.brief.players) card.name = names.get(seat(card.team, card.force))
+  report.stories = storyDesk(report, endTime, humanSeats)
   return report
 }

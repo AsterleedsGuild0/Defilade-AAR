@@ -14,7 +14,8 @@ export function parseRound(text) {
     if (row.event === 'begin' && rows.length) throw new Error('文件包含多场战斗，请按局导入。')
     if (rows.at(-1)?.event === 'end') throw new Error('结算后仍有记录，请检查是否混入其他对局。')
     if (['begin','roster','occupancy','soldier_death','soldier_recovered','vehicle_loss','end',
-        'vehicle_hit','flight_recorder','track_change'].includes(row.event) ||
+        'vehicle_hit','flight_recorder','track_change','soldier_down','crew_enter','crew_exit',
+        'role_change','salvage','weapon_change','weapon_state'].includes(row.event) ||
         (rows[0]?.role==='host' && ['aar_down','aar_hull','unit','anchors','veteran','book','native_event'].includes(row.event))) rows.push(row)
   }
   if (rows[0]?.event !== 'begin' || rows[0].schema !== 2 || !['host','client'].includes(rows[0].role)) throw new Error('请选择联机战报 JSONL，而非原版回放或运行日志。')

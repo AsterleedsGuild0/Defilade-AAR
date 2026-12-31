@@ -73,7 +73,7 @@ static func _loss(raw: Dictionary, row: Dictionary) -> void:
 	if not _finite(before) or not _finite(after) or before <= after:
 		return
 	row.damage = {"before":before, "after":after}
-	if damage.has("hint"):
+	if damage.has("hint") and row.sim_time >= 0:
 		var hint := _enemy(damage.hint, row.victim.team, row.unit)
 		if not hint.is_empty():
 			row.damage.hint = hint
@@ -82,7 +82,13 @@ static func _aar_evidence(raw: Dictionary, row: Dictionary) -> void:
 	var hull: bool = row.event == "aar_hull"
 	if hull and not row.has("victim"):
 		var candidate = raw.get("motion_candidate")
-		if _int_field(candidate) and candidate > 0:
+		# The loss can be one poll before the journal, and the native impact
+		# one poll before the loss. Legacy rows may omit the native clock.
+		var timed: bool = not raw.has("native_time") or (row.has("native_time") and row.native_time >= 0
+			and row.native_time <= row.sim_time and row.sim_time - row.native_time <= 1.5)
+		if (_int_field(candidate) and candidate > 0 and timed and row.sim_time >= 0
+				and _known_team(row.victim_team) and row.victim_kind >= 0 and row.attribution != "preexisting"
+				and (not row.has("source") or row.source.unit != candidate)):
 			row.motion_candidate = int(candidate)
 	if not raw.has("impact") or row.has("source") or row.attribution not in ["unknown", "unresolved_record"]:
 		return

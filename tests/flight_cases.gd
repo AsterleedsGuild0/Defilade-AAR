@@ -60,10 +60,14 @@ func _run() -> void:
 		quit(1)
 		return
 	_losses()
+	_rates(recorder)
 	_continuity()
 	_hints(recorder.new())
+	_windows(recorder)
+	_claim_times()
+	_untimed_wrecks()
 	_shots()
-	_compact()
+	_compact(load(dir.path_join("events.gd")))
 	if not _failed:
 		print("flight cases passed")
 	quit(1 if _failed else 0)
@@ -147,7 +151,66 @@ func _shots() -> void:
 		game.free()
 
 
-func _compact() -> void:
+func _claim_times() -> void:
+	for native in [1.249, 1.25, 2.05, 2.051]:
+		var game := MatchState.new()
+		var book := Book.new()
+		book.name = "VeteranBook"
+		game.add_child(book)
+		var target := _vehicle(game, true)
+		var battle = _start(game)
+		game.sim_time = 2.0
+		target.hp = 0
+		book.aar.append([2, native, target.kind, target.team, 0, 0, -1, -1])
+		battle.finish(game, "ended")
+		var seen := 0
+		for line in FileAccess.get_file_as_string(_path).split("\n", false):
+			var row: Dictionary = JSON.parse_string(line)
+			if row.event == "aar_hull":
+				seen += 1
+				_check(row.has("victim") == (native >= 1.25 and native <= 2.05) and not row.has("motion_candidate"),
+					"Exact coordinates bypassed the native-time window: " + str(native))
+		_check(seen == 1, "A clock mismatch must not discard the native event")
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_path))
+		game.free()
+
+
+func _untimed_wrecks() -> void:
+	for mode in ["current", "previous", "both"]:
+		var game := MatchState.new()
+		var book := Book.new()
+		book.name = "VeteranBook"
+		game.add_child(book)
+		var a := _vehicle(game, true)
+		var b := _vehicle(game, true)
+		var battle = _start(game)
+		game.sim_time = 1.0
+		b.hp = 50
+		battle.poll(game)
+		game.sim_time = 1.125
+		b.hp = 80
+		if mode != "current":
+			a.hp = 0
+		battle.poll(game)
+		game.sim_time = 1.25
+		b.dead = mode != "previous"
+		book.aar.append([2, null, b.kind, b.team, 0, 0, -1, -1])
+		battle.finish(game, "ended")
+		var seen := 0
+		var repaired := false
+		for line in FileAccess.get_file_as_string(_path).split("\n", false):
+			var row: Dictionary = JSON.parse_string(line)
+			if row.event == "aar_hull":
+				seen += 1
+				_check(row.has("victim") == (mode == "current"), "Untimed wreck assigned despite ambiguity: " + mode)
+			if row.event == "vehicle_loss" and row.unit == 2:
+				repaired = row.has("damage") and row.damage == null
+		_check(seen == 1 and repaired == (mode != "previous"), "Missing loss or repair invalidation: " + mode)
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_path))
+		game.free()
+
+
+func _compact(events) -> void:
 	var game := MatchState.new()
 	var heli := _vehicle(game, true)
 	var gun := _vehicle(game, false)
@@ -168,6 +231,17 @@ func _compact() -> void:
 		losses += 1
 		_check(r.telemetry == {"duration":0.25,"travel":5.0,"climb":-2.0}, "Incorrect terminal flight summary")
 		_check(r.damage.before == 100 and r.damage.after == 0 and r.damage.hint.unit == 2, "Missing late-scanned source")
+		var projected: Dictionary = events.project(r)
+		_check(projected.telemetry == r.telemetry and projected.damage.hint.unit == 2, "Compact evidence lost in transit")
+		_check(not projected.has("last_hit") and not projected.has("elapsed_ms") and not projected.has("xz")
+			and not projected.has("samples") and not projected.damage.has("hit_by_ms"), "Private impact or flight data reached sync")
+	var claim := {"event":"aar_hull", "sim_time":2.0, "epoch":1, "index":1, "source_record":-1, "source_team":-1,
+		"victim_kind":6, "victim_team":0, "motion_candidate":1, "attribution":"unknown"}
+	for native in [0.499, 0.5, 2.0, 2.001]:
+		claim.native_time = native
+		var projected: Dictionary = events.project(claim)
+		_check(projected.has("motion_candidate") == (native >= 0.5 and native <= 2.0) and not projected.has("victim"),
+			"Compact motion candidate outside its two-poll bracket: " + str(native))
 	_check(losses == 1, "Missing or repeated compact helicopter evidence")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(_path))
 	game.free()
@@ -215,15 +289,48 @@ func _losses() -> void:
 	var loss: Dictionary = rows[3]
 	_check(loss.event == "flight_recorder" and loss.unit == rows[2].unit, "Flight data attributed to another hull")
 	var points: Array = loss.get("samples", [])
-	_check(points.size() == 32, "Flight history did not wrap at its bound")
-	if points.size() == 32:
-		for i in 31:
-			var p: Array = points[i]
-			var x := i + 9
-			_check(is_equal_approx(p[0], x / 10.0) and p[1] == x and p[2] == 100 - x and p[3] == -x and p[4] == 100,
-				"Flight history is out of order or lost a coordinate")
-		var last: Array = points.back()
-		_check(last[0] == 4 and last[1] == 41 and last[2] == 2 and last[3] == -41 and last[4] == 0, "Missing final position on component teardown")
+	_check(not points.is_empty() and points.front()[0] == 0, "Short flight lost its start")
+	if points.is_empty():
+		return
+	var previous := -1.0
+	for p in points:
+		_check(p[0] > previous, "Flight history duplicated a paused timestamp or broke chronological order")
+		previous = p[0]
+		if p[0] > 0 and p[0] < 4:
+			var x := roundi(p[0] * 10)
+			_check(p[1] == x and p[2] == 100 - x and p[3] == -x and p[4] == 100, "Flight history lost a coordinate")
+	var last: Array = points.back()
+	_check(last[0] == 4 and last[1] == 41 and last[2] == 2 and last[3] == -41 and last[4] == 0, "Missing final position on component teardown")
+
+
+func _rates(recorder) -> void:
+	var heli := Body.new()
+	heli.heli = Rotor.new()
+	root.add_child(heli)
+	for hz in [4.0, 7.5, 10.0, 20.0, 60.0]:
+		var flight = recorder.new()
+		var info := {"unit":1, "kind":6, "since":1, "epoch":0}
+		var rows := []
+		var collect := func(row): rows.append(row)
+		var end := roundi(12 * hz)
+		var units := {}
+		for i in range(end + 1):
+			heli.position = Vector3(i, -i, 0)
+			flight.sample(heli, info, 100, i == end, i / hz, i + 1, units, collect, 1000 + i * 250)
+		_check(rows.size() == 1 and info.has("telemetry"), "Missing terminal summary at %s Hz" % hz)
+		if rows.size() != 1 or not info.has("telemetry"):
+			continue
+		var points: Array = rows[0].samples
+		_check(points.size() <= 62 and is_equal_approx(points.front()[0], 6.0) and points.back()[0] == 12.0,
+			"Flight tail truncated or unbounded at %s Hz" % hz)
+		_check(is_equal_approx(info.telemetry.duration, 6.0) and is_equal_approx(info.telemetry.travel, 6.0 * hz)
+			and is_equal_approx(info.telemetry.climb, -6.0 * hz), "Compact and raw flight tails differ at %s Hz" % hz)
+		_check(info.air_pos.x == end - 1 and is_equal_approx(info.air_time, (end - 1) / hz),
+			"Coalescing discarded the last live motion bracket at %s Hz" % hz)
+		for i in range(1, points.size()):
+			_check(points[i][0] > points[i-1][0] and points[i][1] == roundi(points[i][0] * hz),
+				"Flight samples lost order or coordinates after wraparound")
+	heli.free()
 
 
 func _continuity() -> void:
@@ -309,4 +416,39 @@ func _hints(recorder) -> void:
 	recorder.sample(v, info, NAN, false, null, 9, units, collect)
 	recorder.sample(v, info, 10, false, null, 10, units, collect)
 	_check(rows.size() == 7, "Invalid HP bridged two unrelated samples")
+	v.free()
+
+
+func _windows(recorder) -> void:
+	var v := Body.new()
+	var source := Body.new()
+	v.hit_by = source
+	var known := {"unit":2, "team":1, "force":0, "crew":null, "kind":9, "record":12, "owner":-1, "since":1, "seen":2}
+	var units := {source.get_instance_id():known}
+	for mode in ["edge", "old_stamp", "future_stamp", "poll_gap", "paused", "old_impact", "sim_gap", "repair", "missing"]:
+		var flight = recorder.new()
+		var rows := []
+		var collect := func(row): rows.append(row)
+		var info := {"unit":1, "kind":4, "since":1, "epoch":0}
+		v.hit_by_ms = 0
+		flight.sample(v, info, 100, false, 2.0, 1, units, collect, 1000)
+		v.hit_by_ms = 1050
+		if mode == "old_stamp":
+			v.hit_by_ms = 999
+		elif mode == "future_stamp":
+			v.hit_by_ms = 1251
+		elif mode == "poll_gap":
+			v.hit_by_ms = 1799
+		var at := 1800 if mode == "poll_gap" else 1250
+		flight.sample(v, info, 50, false, 2.25, 2, units, collect, at)
+		flight.prune(2)
+		var fresh: bool = mode not in ["old_stamp", "future_stamp", "poll_gap"]
+		_check(rows.size() == 1 and rows[0].has("hint") == fresh, "Incorrect hit-window source: " + mode)
+		var hp := 80 if mode == "repair" else 50
+		flight.sample(v, info, hp, false, null if mode == "missing" else 2.25, 3, units, collect, at)
+		var lost_at := 2001 if mode == "paused" else (1801 if mode == "old_impact" else 1800)
+		flight.sample(v, info, hp, true, 3.001 if mode == "sim_gap" else 2.25, 4, units, collect, lost_at)
+		_check(info.has("damage") == (mode not in ["paused", "sim_gap", "repair", "missing"]), "Stale HP summary: " + mode)
+		_check(info.get("damage", {}).has("hint") == (mode == "edge"), "Stale source survived compact projection: " + mode)
+	source.free()
 	v.free()

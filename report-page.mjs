@@ -100,9 +100,34 @@ export function renderReport(report) {
   const verbs = observation ? {death:'阵亡', recovered:'恢复', loss:'载具损失'} :
     {down: '击倒', hull: '击毁', death: '阵亡', recovered: '恢复', loss: '载具损失'}
   const stories = observation ? [] : report.stories || []
+  function briefings() {
+    if (!report.brief) return ''
+    const {overview, players: portraits} = report.brief
+    const cards = portraits.map(card => {
+      return `<article class="portrait">
+        <div class="story-text"><strong>${follow(card, squad(card))} · ${esc(card.force + 1)} 号位</strong>
+          <h3>${esc(card.title)}</h3><p>${esc(card.detail)}</p></div>
+        <button class="copy-brief">复制个人战报</button></article>`
+    }).join('')
+    const deaths = new Map()
+    let extra = 0
+    for (const e of events) if (e.type === 'death') {
+      const team = side(e.victim)
+      deaths.set(team, (deaths.get(team) ?? 0) + 1)
+      if (e.nativeDeath) extra++
+    }
+    if (!cards && !overview.length && !deaths.size) return ''
+    return `<section class="stories" id="briefings"><h2>${observation ? '本机观测摘要' : '战况速览'}</h2>
+      ${deaths.size ? `<p>阵亡　${[...deaths].map(([team,n]) => `${team} ${n} 人`).join('　·　')}${extra ? `（含原生军籍补录 ${extra} 人，未分配给玩家）` : ''}</p>` : ''}
+      <div class="bursts">${overview.map(b => `<article class="burst"><h3>${esc(b.title)}</h3><p>${esc(b.detail)}</p></article>`).join('')}</div>
+      ${cards ? `<h2>个人战报</h2><p class="note">只列名册能确认的玩家。点击姓名追踪交战，转发前请核对昵称。</p>
+        <output id="brief-status" aria-live="polite"></output><div class="portraits">${cards}</div>` : ''}
+    </section>`
+  }
   function fieldNotes() {
     if (!stories.length) return ''
     const titles = {life:'一个小兵的一生',rival:'宿敌',revenge:'复仇者',recovery:'医学奇迹',
+      rescue:'跨队救援',answer:'队友的回击',relay:'又碰上了他',
       comeback:'救他值不值',raid:'短时突袭',finale:'最后一分钟',oddity:'兼职选手',
       opposition:'对手列传',crossing:'命运的交叉点'}
     const options = Object.entries(titles).map(([type,title]) => {
@@ -110,6 +135,9 @@ export function renderReport(report) {
       return count ? `<option value="${type}">${title} · ${count}</option>` : ''
     })
     function clue(e) {
+      if (e.type === 'recovered' && e.rescueBasis === 'explicit' && e.helper) {
+        return `<li><time>${clock(e.time,true)}</time> ${actor(e.helper)} 救起 ${actor(e.victim)}</li>`
+      }
       const from = e.source ? `${actor(e.source)} ${e.type === 'death' ? '此前击倒' : verbs[e.type]} ` :
         e.type === 'down' || e.type === 'hull' ? '来源未知 · ' : ''
       const result = e.type === 'death' && e.source ? ' · 后阵亡' : e.source ? '' : ` · ${verbs[e.type]}`
@@ -125,7 +153,7 @@ export function renderReport(report) {
     }
     return `<section class="stories" id="field-notes"><div class="pager"><h2>战场小人物</h2>
       <select id="columns" aria-label="战报栏目">${stories.length > 6 ? '<option value="lead">本期精选 · 6</option>' : ''}<option value="all">全部故事 · ${stories.length}</option>${options.join('')}</select></div>
-      <p class="note">从有时间的交战记录中选编，每栏最多六篇。击倒不等于阵亡，恢复不指认救援者。点击编号可追踪整段经历。</p>
+      <p class="note">从有时间的交战记录中选编，每栏最多六篇。击倒不等于阵亡，仅凭恢复不能指认救援者。点击编号可追踪整段经历。</p>
       <output id="story-status" aria-live="polite"></output><div class="bursts">${stories.map(feature).join('')}</div></section>`
   }
   function highlights() {
@@ -168,7 +196,8 @@ export function renderReport(report) {
   function fieldLog() {
     const rescues = events.filter(e => e.helper), contacts = report.contacts ?? []
     const guns = events.filter(e => e.artillery), kit = report.equipment ?? []
-    if (!(rescues.length || contacts.length || guns.length || kit.length)) return ''
+    const nativeAid = events.filter(e => e.nativeRescue)
+    if (!(rescues.length || nativeAid.length || contacts.length || guns.length || kit.length)) return ''
     function group(title, rows, describe) {
       if (!rows.length) return ''
       return `<details><summary>${title} · ${rows.length} 条</summary><ol class="career-log">${rows.map(r =>
@@ -177,6 +206,7 @@ export function renderReport(report) {
     return `<section class="stories" id="evidence"><h2>战地见闻</h2>
       <p class="note">按本份记录的时钟排列。治疗动作不代表完成救援，搜取不代表获得武器。命中线索不计分，炮兵身份不能证明弹道。</p>
       ${group('救援关系', rescues, e => `${actor(e.helper)}　${e.rescueBasis === 'explicit' ? '救起' : '曾治疗（候选）'}　${actor(e.victim)} · 恢复`)}
+      ${group('原生救援线索（可能与治疗记录重合，不计战绩）', nativeAid, e => `${bookLabel({team:e.victim.team,epoch:e.nativeRescue.epoch})} · ${recordLabel(e.nativeRescue)} 可能救起军籍 #${esc(e.nativeRescue.recipient)}`)}
       ${group('搜取、装备与乘员', kit, r => `${actor(r.actor)}　${r.epoch >= 0 ? `第 ${esc(r.epoch)} 册 · ` : ''}${r.record >= 0 ? `军籍 #${esc(r.record)} · ` : ''}${esc(r.text)}`)}
       ${group('直接命中线索', contacts, e => `${actor(e.contact)}　命中　${actor(e.victim)} · ${e.type === 'down' ? '倒地' : '阵亡'}来源未确认`)}
       ${group('间接火力单位的战果', guns, e => `${actor(e.source)}　${verbs[e.type]}　${actor(e.victim)}`)}
@@ -186,7 +216,8 @@ export function renderReport(report) {
     const missing = e.type === 'recovered' ? '救护者未知' : e.type === 'death' ? '未关联击倒' : '来源未知'
     const link = e.linked ? `<small>${e.type === 'death' ? '关联击倒' : '随后阵亡'}</small>` : ''
     const help = e.helper ? `<small>${e.rescueBasis === 'explicit' ? '救起' : '治疗候选'}</small>` : ''
-    return `<li class="log" data-type="${esc(e.type)}"${e.linked ? ' data-linked' : ''}><time>${clock(e.time, true)}</time><div>${actor(e.source ?? e.helper, missing)}${help}</div><b>${verbs[e.type]}${link}</b><div>${actor(e.victim, '受击方未知')}${e.contact ? `<small>命中线索（不计分）：${actor(e.contact)}</small>` : ''}</div></li>`
+    const target = e.nativeDeath ? `<span>${side(e.victim)} · ${recordLabel(e.nativeDeath)}</span><small>原生补录</small>` : actor(e.victim, '受击方未知')
+    return `<li class="log" data-type="${esc(e.type)}"${e.linked ? ' data-linked' : ''}><time>${clock(e.time, true)}</time><div>${actor(e.source ?? e.helper, missing)}${help}</div><b>${verbs[e.type]}${link}</b><div>${target}${e.contact ? `<small>命中线索（不计分）：${actor(e.contact)}</small>` : ''}</div></li>`
   }
   const recordLabel = p => `军籍 #${esc(p.record)}`
   const bookLabel = p => `${side(p)} · ${p.epoch >= 0 ? `第 ${esc(p.epoch)} 册` : '册次未记'}`
@@ -215,7 +246,7 @@ export function renderReport(report) {
       lines.push(`<time>${clock(hits[0].time)}</time> 起，${hulls ? '击毁' : '击倒'}了${targets.join('、')}${hits.length > 3 ? '等目标' : ''}。`)
     }
     const death = events.find(e => e.type === 'death')
-    if (death) lines.push(`<time>${clock(death.time)}</time>，${pathLabel(death.actor)} 传来阵亡记录。`)
+    if (death) lines.push(`<time>${clock(death.time)}</time>，${death.nativeDeath ? '原生军籍记载其阵亡，所属单位未确认' : `${pathLabel(death.actor)} 传来阵亡记录`}。`)
     else if (first) lines.push(`${service.length > 1 ? `最后一次记下的编制是 ${pathLabel(last)}，` : ''}未见阵亡记录。`)
     else lines.push('只留下军籍资料，未见单位履历。')
     const ranks = p.changes.filter(c => c.rank != null)
@@ -253,6 +284,10 @@ export function renderReport(report) {
       if (e.crews) text += e.crews.map(crew => coRiders(p, crew)).join('')
     } else if (type === 'profile') {
       text = [e.name && `姓名 ${name(e)}`, e.nickname && `外号「${esc(e.nickname)}」`, e.rank != null && rankLabel(e.rank)].filter(Boolean).join(' · ')
+    } else if (type === 'aid') {
+      text = `可能救起军籍 #${esc(otherRecord)}（原生救援线索，不计战绩）`
+    } else if (e.nativeDeath) {
+      text = '阵亡（原生军籍补录，未确认单位和击倒方）'
     } else if (type === 'loss') {
       text = `曾乘载具 ${pathLabel(a)} ${target ? `被 ${target} 击毁` : '损失'}`
     } else {
@@ -260,6 +295,7 @@ export function renderReport(report) {
         type === 'death' ? `阵亡${target ? `，此前被 ${target} 击倒` : ''}` :
         type === 'linked' ? `此前击倒的 ${target} 随后阵亡` : `${verbs[type]} ${target}`
       text = `${rowActor(a)}　${action}`
+      if (e.aidRecord != null) text += ` · 救援线索：军籍 #${esc(e.aidRecord)}（未确认）`
     }
     return `<li><time>${clock(e.time, true)}</time><div>${text}</div></li>`
   }
@@ -308,7 +344,7 @@ ${complete ? '' : '<p class="warning">未见完整的结束记录。以下只统
   <section><h2><small>02</small> 王牌单位</h2><div class="ranks">${column('击倒 · 次', shooters, 'downs')}${column('击毁 · 辆', hunters, 'hulls')}</div></section>
 </div>
 <p class="note">点指挥官或单位可追踪交锋。只有确认双方归属且阵营相对，才给出手方记战果。来源不明的损失仍列入记录。单位编号仅限本局。</p>`}
-${fieldNotes()}${highlights()}${fieldLog()}${blackBox()}
+${briefings()}${fieldNotes()}${highlights()}${fieldLog()}${blackBox()}
 ${observation ? '' : `<section id="careers"><h2><small>03</small> 一个小兵的一生</h2>${directory()}</section>`}
 <section id="timeline" tabindex="-1"><h2>${observation ? '本机观测记录' : '<small>04</small> 交战记录'}</h2>
 ${observation ? '' : `
@@ -354,6 +390,10 @@ function followBattle() {
       selection.addRange(range)
       status.textContent = `浏览器未允许自动复制。已选中${label}，请手动复制。`
     }
+  }
+  const briefs = get('briefings')
+  if (briefs) briefs.onclick = e => {
+    if (e.target.matches('.copy-brief')) copyText(e.target.closest('article').querySelector('.story-text'), get('brief-status'), '个人战报')
   }
   const columns = get('columns')
   if (columns) {
@@ -545,6 +585,9 @@ td:nth-child(3){color:var(--quiet)}
 .observation .log>:nth-child(2){display:none}
 .bursts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:18px}
 .burst{font-size:14px;break-inside:avoid}
+.portraits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:18px;margin-top:16px}
+.portrait{border-top:2px solid;padding:12px 0;break-inside:avoid;overflow-wrap:anywhere}
+.portrait h3{margin:12px 0 4px}
 .burst h3{font-size:16px;color:var(--ink);display:flex;justify-content:space-between;margin-bottom:7px}
 .burst strong,.burst time{color:var(--red);font-weight:bold}
 .burst p{font-size:15px;font-weight:bold;padding:6px 0}

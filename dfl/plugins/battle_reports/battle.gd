@@ -368,7 +368,7 @@ func _scan(units, vehicle: bool) -> void:
 			_rescue.sample(u, prior, _poll_id, _sim)
 		if vehicle and _file != null and not prior.dead:
 			if _flight != null:
-				_flight.sample(u, prior, hp, dead, _sim, _poll_id, _units, _local)
+				_flight.sample(u, prior, hp, dead, _sim, _poll_id, _units, _local, _now)
 			var tracked = u.get("tracks_dead")
 			if not dead and tracked is bool:
 				if prior.has("tracked") and prior.tracked != tracked:
@@ -425,6 +425,10 @@ func _flush_losses() -> void:
 			if last.has("hint") and last.hint.team != info.team:
 				row.damage.hint = last.hint
 			info.erase("damage")
+		else:
+			# A repair or sampling gap can revoke the previous hit. Absence of
+			# this field in older captures did not carry that information.
+			row.damage = null
 		_emit(row)
 	_pending_losses.clear()
 
@@ -515,6 +519,15 @@ func _claim_wreck(row: Dictionary) -> void:
 	for wreck in _wrecks:
 		if wreck.victim.team != row.victim_team or wreck.victim.kind != row.victim_kind:
 			continue
+		# A late journal batch can contain an old wreck at exactly this spot.
+		# Check both clocks before counting either a direct or a moving match.
+		if _now - wreck.at > WRECK_GRACE_MS:
+			continue
+		if row.has("native_time"):
+			if _sim == null or wreck.sim == null or absf(row.native_time - wreck.sim) > WRECK_GRACE_S or row.native_time > _sim + 0.05:
+				continue
+		# A previous-poll wreck still makes this location ambiguous when
+		# native time is missing, even though it cannot be chosen on its own.
 		# Observations are rounded to the nearest tenth of a metre.
 		if absf(wreck.xz[0] - row.xz[0]) > 0.051 or absf(wreck.xz[1] - row.xz[1]) > 0.051:
 			if _on_path(wreck, row):
@@ -527,12 +540,8 @@ func _claim_wreck(row: Dictionary) -> void:
 		candidate = wreck
 	if matches == 0 and nearby == 1:
 		row._moving = moving
-	if matches != 1:
-		return
-	if candidate.poll != _poll_id:
-		if not row.has("native_time") or absf(row.native_time - candidate.sim) > WRECK_GRACE_S or row.native_time > _sim + 0.05:
-			return
-	row._wreck = candidate
+	if matches == 1 and (row.has("native_time") or candidate.poll == _poll_id):
+		row._wreck = candidate
 
 
 func _attribute(row: Dictionary, hull: bool, initial: bool) -> void:

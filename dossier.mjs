@@ -68,7 +68,10 @@ export async function loadEditions(files) {
     if (!options.length) return {report}
     const option=options[index]
     if (!option) throw new Error('请选择要复盘的场次。')
-    const evidence=report && !report.observation ? trackEvidence(rows,report.players) : null
+    // A paired window is a different simulation. Its wall-clock start permits
+    // side-by-side viewing, never a join on the host's unit numbers or ticks.
+    const independentWindow = !option.worker && (windowHead || Math.abs(Date.parse(option.started)-Date.parse(report?.started))>2000)
+    const evidence=report && !report.observation && !independentWindow ? trackEvidence(rows,report.players) : null
     const game=reduceReplay(option.text,option.rounds,evidence?.onSample)
     if (!game) throw new Error('回放中没有有效的战场采样。')
     if (report?.complete && !report.observation && Math.abs((game.duration??game.frames.at(-1).m)-report.duration)>15) throw new Error('回放和房主结算时间不符，请检查场次或单独导入。')

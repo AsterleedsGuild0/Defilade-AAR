@@ -101,6 +101,9 @@ ${embed('rounds.mjs','pairRounds')}
 ${embed('incidents.mjs','incidentLog')}
 ${embed('life-stories.mjs','lifeStories')}
 ${embed('front-stories.mjs','frontStories')}
+${embed('joint-stories.mjs','jointStories')}
+${embed('brief.mjs','battleBrief')}
+${embed('native-evidence.mjs','reconcileNative')}
 ${embed('ledger.mjs','summarizeBattle')}
 ${embed('report-page.mjs','renderReport')}
 ${embed('replay.mjs','reduceReplay,matches,summarize,bulletin')}

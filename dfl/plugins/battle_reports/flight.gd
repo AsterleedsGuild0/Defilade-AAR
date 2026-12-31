@@ -1,8 +1,12 @@
 extends RefCounted
 
 const HISTORY_S := 6.0
-const CAPACITY := 32
+# Keep both ends of six seconds at 10 Hz, plus the latest live fix. The
+# simulation may advance much less than 250 ms per wall-clock poll.
+const STEP_S := 0.1
+const CAPACITY := 62
 const HIT_WINDOW_MS := 750
+const HIT_WINDOW_S := 0.75
 
 # Only helicopters need a ring. Reuse the slots while airborne and order the
 # retained observations once, on loss. A paused clock replaces its last point.
@@ -15,7 +19,7 @@ class Trail:
 		slots.resize(CAPACITY)
 
 	func observe(v, sim, hp) -> void:
-		while count > 0 and sim - slots[head][0] > HISTORY_S:
+		while count > 0 and sim - slots[head][0] > HISTORY_S + 0.000001:
 			head = (head + 1) % CAPACITY
 			count -= 1
 		if not v is Node3D or not v.is_inside_tree():
@@ -23,8 +27,11 @@ class Trail:
 		var p: Vector3 = v.global_position
 		if not p.is_finite():
 			return
-		if count > 0 and slots[(head + count - 1) % CAPACITY][0] == sim:
-			count -= 1
+		if count > 0:
+			var latest: Array = slots[(head + count - 1) % CAPACITY]
+			# A provisional fix can move every poll without displacing history.
+			if latest[0] == sim or (count > 1 and latest[0] - slots[(head + count - 2) % CAPACITY][0] < STEP_S - 0.000001):
+				count -= 1
 		var index := (head + count) % CAPACITY
 		if slots[index] == null:
 			slots[index] = [sim, p.x, p.y, p.z, hp]
@@ -58,6 +65,7 @@ class Hull:
 	var trail: Trail
 	var last_damage
 	var damage_time
+	var damage_at: int
 
 
 var _hulls := {}
@@ -83,7 +91,7 @@ func _hint(row: Dictionary, by, poll: int, units: Dictionary) -> void:
 	row.hint = actor
 
 
-func sample(v, info: Dictionary, hp, dead: bool, sim, poll: int, units: Dictionary, emit: Callable) -> void:
+func sample(v, info: Dictionary, hp, dead: bool, sim, poll: int, units: Dictionary, emit: Callable, at: int = -1) -> void:
 	var unit: int = info.unit
 	var hull: Hull = _hulls.get(unit)
 	if hull != null and hull.poll == poll:
@@ -101,7 +109,10 @@ func sample(v, info: Dictionary, hp, dead: bool, sim, poll: int, units: Dictiona
 		_hulls[unit] = hull
 	if not (hp is int or (hp is float and is_finite(hp))):
 		hp = null
-	var at := Time.get_ticks_msec()
+	if at < 0:
+		at = Time.get_ticks_msec()
+	if hull.last_damage != null and (sim == null or hp == null or (hull.hp != null and hp > hull.hp)):
+		hull.last_damage = null
 	var stamp = v.get("hit_by_ms")
 	if not stamp is int or stamp <= 0 or stamp > 2147483647:
 		stamp = -1
@@ -111,9 +122,11 @@ func sample(v, info: Dictionary, hp, dead: bool, sim, poll: int, units: Dictiona
 			row.hit_by_ms = stamp
 		hull.last_damage = row
 		hull.damage_time = sim
+		hull.damage_at = at
 		# Never infer a clock offset. A stale, repeated or incomparable
 		# timestamp can be recorded, but cannot identify a source.
-		if stamp > hull.stamp and stamp >= hull.at and stamp <= at and at - stamp <= HIT_WINDOW_MS and info.since < poll:
+		if (stamp > hull.stamp and stamp >= hull.at and stamp <= at and at - hull.at <= HIT_WINDOW_MS
+				and info.since < poll and (sim == null or hull.sim == null or sim - hull.sim <= HIT_WINDOW_S)):
 			_pending_hits.append([row, v.get("hit_by"), units, emit])
 		else:
 			emit.call(row)
@@ -121,7 +134,7 @@ func sample(v, info: Dictionary, hp, dead: bool, sim, poll: int, units: Dictiona
 		hull.trail = null
 	elif dead and hull.trail != null:
 		# Preserve the last live point before the terminal sample reuses a slot.
-		if hull.trail.count > 0:
+		if hull.trail.count > 0 and at >= hull.at and at - hull.at <= HIT_WINDOW_MS:
 			var p: Array = hull.trail.slots[(hull.trail.head + hull.trail.count - 1) % CAPACITY]
 			if p[0] == hull.sim:
 				info.air_pos = Vector2(p[1], p[3])
@@ -133,7 +146,7 @@ func sample(v, info: Dictionary, hp, dead: bool, sim, poll: int, units: Dictiona
 			var first: Array = samples[0]
 			var last: Array = samples.back()
 			if last[0] > first[0]:
-				info.telemetry = {"duration":last[0] - first[0],
+				info.telemetry = {"duration":minf(HISTORY_S, last[0] - first[0]),
 					"travel":Vector2(last[1] - first[1], last[3] - first[3]).length(), "climb":last[2] - first[2]}
 	elif not dead:
 		var heli = v.get("heli")
@@ -144,8 +157,14 @@ func sample(v, info: Dictionary, hp, dead: bool, sim, poll: int, units: Dictiona
 		else:
 			hull.trail = null
 	if dead:
-		if sim != null and hull.damage_time != null and sim - hull.damage_time <= 0.75:
-			info.damage = hull.last_damage
+		var last = hull.last_damage
+		if (last != null and sim != null and hull.damage_time != null and sim >= hull.damage_time
+				and sim - hull.damage_time <= HIT_WINDOW_S and at >= hull.damage_at and at - hull.damage_at <= HIT_WINDOW_MS):
+			# A fresh HP drop can still carry an older impact during a pause.
+			if last.has("hint") and at - last.hit_by_ms > HIT_WINDOW_MS:
+				info.damage = {"hp_before":last.hp_before, "hp_after":last.hp_after}
+			else:
+				info.damage = last
 		_hulls.erase(unit)
 		return
 	hull.poll = poll

@@ -227,6 +227,23 @@ test('window names require a stable unique occupant throughout all available sna
   }
 })
 
+test('rescue-only commanders have a personal report, but a shared force never names one rescuer', () => {
+  const save = {...recovery,victim:{...shooter,unit:62,force:1},rescuer:{...shooter,kind:3},rescue_basis:'explicit'}
+  const report = summarizeBattle([begin,roster,save,end])
+  assert.equal(report.players.length,1)
+  assert.equal(report.stories.find(s=>s.type==='rescue').focus.unit,62)
+  const page = renderReport(report)
+  assert.match(page,/class="portrait"[\s\S]*?松[\s\S]*?救起 1 人次/)
+  assert.match(page,/跨队救援/)
+  const sides = [{forces:2,player_slots:[0,0,1]},begin.sides[1]]
+  for (const rows of [[{...begin,sides},roster],[begin,{...roster,sides}]]) {
+    const shared = summarizeBattle([...rows,save,end])
+    assert.deepEqual(shared.brief.players.map(p=>p.name),['竹'])
+    assert.ok(!shared.stories.some(s=>s.type==='rescue'))
+    assert.doesNotMatch(renderReport(shared),/松/)
+  }
+})
+
 test('both headless and compact host occupancy veto conflicting window names for affected forces', () => {
   const other = {...down,index:1,source:{...shooter,force:1,unit:43}}
   for (const header of [{event:'occupancy'}, {event:'roster',available:false,players:[]}]) {
