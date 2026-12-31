@@ -80,6 +80,9 @@ function picker() {
 
 writeFileSync(process.argv[2], `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src blob:; img-src data:; base-uri 'none'; form-action 'none'">
+<!--
+${readFileSync(new URL('LICENSE',import.meta.url),'utf8')}
+-->
 <title>战报生成器 · Defilade</title><style>
 *{box-sizing:border-box}body{color:#ebe9dd;background:#111c20;font:16px/1.6 system-ui,sans-serif;margin:0}main{max-width:1120px;padding:26px 5vw;margin:auto}small{color:#c8ae73;letter-spacing:.2em}h1{font-size:26px;margin:4px 0}code{overflow-wrap:anywhere;color:#a0dbcb;user-select:all}p,output{font-size:14px;color:#b9c8cb}input{max-width:100%;padding:4px 0}input::file-selector-button,a{color:#102529;background:#c5e0d6;padding:9px 18px;border-radius:3px;border:0;text-decoration:none;font-weight:bold;cursor:pointer}a{background:#ebc683}output{display:block;margin:10px 0;min-height:1em}iframe{width:100%;height:86vh;border:none}details{margin:1em 0}summary{cursor:pointer;color:#ebc683;font-size:14px}
 select,input,button{max-width:100%;font:inherit}select{padding:7px;margin-right:8px}#files{font-size:12px;color:#b2c4c6;overflow-wrap:anywhere}label{display:block;margin:10px 0}label:has([hidden]){display:none}a{display:inline-block}a[hidden]{display:none}

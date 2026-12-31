@@ -50,6 +50,7 @@ try {
 
     # Check the JavaScript as shipped, after embedding and escaping all modules.
     $html = [IO.File]::ReadAllText("$out/$viewer")
+    if (!$html.Contains([IO.File]::ReadAllText("$root/LICENSE"))) { throw '离线页面缺少许可。' }
     if ($html -cnotmatch '(?s)<script type="module">(.+?)</script>') { throw '离线页面缺少主脚本。' }
     $Matches[1] | node --input-type=module --check
     if ($LASTEXITCODE) { throw '离线页面脚本无法解析。' }

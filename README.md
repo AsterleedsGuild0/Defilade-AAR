@@ -44,3 +44,7 @@ node --test
 生成器、插件 ZIP 和 `SHA256SUMS.txt` 写入 `archive/`。命令行也能直接转换游戏战报，例如 `node reports.mjs "C:\Reports\match.zip"`，每场输出一份 HTML 到 `archive/attributed/`。
 
 提交前请用合成数据复现问题，不要附真实战报、账号或聊天内容。发布步骤和检查范围见[维护说明](RELEASING.md)。
+
+## 许可
+
+战报插件和离线生成器采用 [MIT 许可](LICENSE)。
